@@ -49,3 +49,4 @@ jobs:
           tests/checkpoint.test.sh
           tests/derive.test.sh
           tests/spec-companions.test.sh
+          tests/commands.test.sh

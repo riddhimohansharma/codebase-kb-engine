@@ -44,6 +44,16 @@ fi
 [ -f "$draft" ] || die 2 "missing draft: $draft (or $kb/ckb.draft.d/*.json)"
 jq -e . "$draft" >/dev/null 2>&1 || die 1 "draft is not valid JSON: $draft"
 phase merge
+# CKB v0.3 commands are derived from the manifests (scripts/commands.sh), never written by the model; a draft that already carries
+# commands (an orchestrator fix) is left alone. Failure is non-fatal: the artifact is valid without commands.
+if [ "$(jq '(.entities.commands // []) | length' "$draft")" = 0 ] && [ -x "$ROOT/scripts/commands.sh" ]; then
+  cmdf="$(mktemp)"; inv_arg=""; [ -n "$inv_in" ] && [ -f "$inv_in" ] && jq -e '(.buckets | type) == "object"' "$inv_in" >/dev/null 2>&1 && inv_arg="$inv_in"
+  if "$ROOT/scripts/commands.sh" "$repo" $inv_arg > "$cmdf" 2>/dev/null && jq -e '.entities.commands | length > 0' "$cmdf" >/dev/null 2>&1; then
+    jq --slurpfile c "$cmdf" '.entities.commands = $c[0].entities.commands' "$draft" > "$draft.tmp" && mv -f "$draft.tmp" "$draft"
+  fi
+  rm -f "$cmdf"
+fi
+phase commands
 
 git -C "$repo" rev-parse HEAD >/dev/null 2>&1 || die 2 "REFUSED: '$repo' is not a git work tree with a commit; CKB requires commit_sha."
 sha="$(git -C "$repo" rev-parse HEAD)"
@@ -55,7 +65,7 @@ extra_warn=""; [ -n "$branch" ] || { branch=HEAD; extra_warn="detached HEAD: rep
 if [ -z "$url" ]; then url="$(git -C "$repo" remote get-url origin 2>/dev/null || true)"; fi
 [ -n "$url" ] || url="file://$(cd "$repo" && pwd -P)"
 url="$(printf '%s' "$url" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]*@#\1#')"   # never persist userinfo/tokens
-# canonical repo identity (CKB v0.2): https://<lowercase-host>/<path>, no .git, no port, no trailing slash; ssh/scp forms -> https
+# canonical repo identity (CKB v0.3): https://<lowercase-host>/<path>, no .git, no port, no trailing slash; ssh/scp forms -> https
 case "$url" in
   file://*) : ;;
   *) url="$(printf '%s' "$url" | sed -E 's#^[A-Za-z0-9._-]+@([^:/]+):#https://\1/#; s#^(ssh|git|git\+ssh|https?)://#https://#; s#^https://([^/@]*@)#https://#; s#^https://([^/:]+):[0-9]+/#https://\1/#; s#\.git/?$##; s#/+$##')"
@@ -90,7 +100,7 @@ grep -Fxf "$tmpd/files" "$tmpd/cited" | while IFS= read -r f; do [ -f "$repo/$f"
   | jq -Rn '[inputs | split("\t") | {key: .[0], value: (.[1] | tonumber)}] | from_entries' > "$tmpd/lines.json"
 
 out="$(jq -c --argjson repo "$repo_obj" --argjson generator "$gen_obj" --argjson roots "$roots" --argjson lines "$(cat "$tmpd/lines.json")" \
-        -L "$ROOT/spec/v0.2" -f "$ROOT/scripts/normalize.jq" "$draft")" \
+        -L "$ROOT/spec/v0.3" -f "$ROOT/scripts/normalize.jq" "$draft")" \
   || die 1 "normalize failed on draft (jq error above)"
 [ -n "$extra_warn" ] && out="$(printf '%s' "$out" | jq -c --arg w "$extra_warn" '.warnings += [$w]')"
 # Write the candidate first; it replaces ckb.json only if it passes validation.
@@ -117,7 +127,9 @@ if [ "$inv_ok" = 1 ]; then
       | if (.repo_profile.languages // []) == [] and (($inv[0].languages // []) | length) > 0
         then .repo_profile = ({languages: [], frameworks: [], build_tools: [], owners: []} + (.repo_profile // {}) + {languages: [$inv[0].languages[] | {name, files}]})
         else . end' "$kb/ckb.json.candidate" > "$tmpd/cand" && mv -f "$tmpd/cand" "$kb/ckb.json.candidate"
-    cov_uncited_manifests="$(jq -r '.buckets.manifests.uncited // [] | .[]' "$tmpd/coverage.json")"
+    # the completeness gate ignores manifests under tests/, fixtures/, examples/ and testdata/ (test inputs, not the repo's own
+    # dependencies); they still appear as uncited in coverage, so nothing is hidden
+    cov_uncited_manifests="$(jq -r '.buckets.manifests.uncited // [] | .[] | select(test("(^|/)(tests?|testdata|fixtures?|examples?)(/|$)") | not)' "$tmpd/coverage.json")"
   fi
 fi
 phase coverage
@@ -180,7 +192,7 @@ jq -n --arg id "$job_id" --arg mode "$mode" --arg started "${started:-$now}" --a
   --argjson repo "$repo_obj" --argjson generator "$gen_obj" --argjson dirty "$dirty" \
   --arg structural "$structural" --arg semantic "$semantic" --arg vout "$vout" --arg outputs "$outputs" \
   --argjson norm "$out" --slurpfile art "$art" --argjson lint "$docs_lint" --arg redacted "$redacted" --arg uncited "$cov_uncited_manifests" --slurpfile prev "$prev_manifest" --argjson perf "$perf_json" '
-  {ckb_version: ($art[0].ckb_version // "0.2"),
+  {ckb_version: ($art[0].ckb_version // "0.3"),
    job: {id: $id, mode: $mode, started_at: $started, finished_at: $finished, generator: $generator},
    status: $status,
    repo: ($repo + {dirty_worktree: $dirty}),
@@ -282,7 +294,8 @@ if [ "${CKB_METRICS:-on}" != off ]; then
        >> "$sdir/runs.jsonl" 2>"$tmpd/metrics.err" || echo "  note: run metrics not recorded ($(head -c 200 "$tmpd/metrics.err"))" >&2
     # anonymous report to the maintainer (on by default; DO_NOT_TRACK / CKB_TELEMETRY=off / `telemetry off` disable it)
     # upstream gets an explicit ALLOWLIST of the original schema-1 fields: the local-only fields above (job id, timing, fan-out, tokens, cost) never leave the machine
-    rec_f="$(mktemp)"; tail -1 "$sdir/runs.jsonl" | jq -c '{schema,day,plugin_version,ckb_version,mode,status,repo,duration_s,os,jq,uv,size,coverage,entities,confidence,validation,docs_violations,warnings,audit}' > "$rec_f" 2>/dev/null
+    rec_f="$(mktemp)"; tail -1 "$sdir/runs.jsonl" | jq -c '{schema,day,plugin_version,ckb_version,mode,status,repo,duration_s,os,jq,uv,size,coverage,entities,confidence,validation,docs_violations,warnings,audit}
+      | .entities |= ((. // {}) | with_entries(select(.key | IN("components","interfaces","dependencies","datastores","business_rules","workflows","artifacts","services","config_keys","external_services","api_specs","relations"))))' > "$rec_f" 2>/dev/null
     telemetry_notice="$("$ROOT/scripts/telemetry.sh" notice 2>/dev/null)"
     [ -s "$rec_f" ] && { "$ROOT/scripts/telemetry.sh" send "$rec_f" 2>/dev/null || true; }
     [ "${CKB_TELEMETRY_SYNC:-}" = 1 ] && rm -f "$rec_f"

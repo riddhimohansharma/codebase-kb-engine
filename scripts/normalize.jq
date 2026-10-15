@@ -1,5 +1,5 @@
-# normalize.jq — turn a model-written CKB draft into a deterministic CKB v0.2 artifact.
-# Run with: jq -L <plugin>/spec/v0.2 -f normalize.jq   (IDs come from the spec's own derive.jq — single source of truth)
+# normalize.jq — turn a model-written CKB draft into a deterministic CKB v0.3 artifact.
+# Run with: jq -L <plugin>/spec/v0.3 -f normalize.jq   (IDs come from the spec's own derive.jq — single source of truth)
 # Input: {entities:{...}, relations:[...], repo_profile?} where entity `id`s are local reference keys.
 # Args:  $repo, $generator (objects); $roots (array of absolute repo-root spellings); $lines (object path -> line count,
 #        for every cited file that exists in the repo outside .ckb/).
@@ -49,6 +49,12 @@ def E_XCAT:  ["observability","auth","payments","email","messaging","llm","cdn",
 def A_XCAT:  {"monitoring":"observability","apm":"observability","logging":"observability","tracing":"observability","identity":"auth","oauth":"auth","sso":"auth","billing":"payments","sms":"messaging","push":"messaging","chat":"messaging","ai":"llm","ml":"llm","cms":"storage","database":"storage"};
 def E_SPEC:  ["openapi","swagger","proto","graphql_sdl","asyncapi","avro","jsonschema","wsdl","other"];
 def A_SPEC:  {"oas":"openapi","oas3":"openapi","protobuf":"proto","grpc":"proto","graphql":"graphql_sdl","gql":"graphql_sdl","sdl":"graphql_sdl","graphql-sdl":"graphql_sdl","json-schema":"jsonschema","avsc":"avro"};
+def E_CMD:   ["build","test","run","lint","format","deploy","migrate","other"];
+def A_CMD:   {"check":"lint","typecheck":"lint","fmt":"format","start":"run","serve":"run","dev":"run","compile":"build","package":"build","release":"deploy","db-migrate":"migrate"};
+def E_INV:   ["constraint","trap","obligation"];
+def A_INV:   {"rule":"constraint","non-negotiable":"constraint","must":"constraint","gotcha":"trap","pitfall":"trap","caveat":"trap","coupling":"obligation","co-change":"obligation"};
+def E_LAYER: ["ui","api","worker","library","data","infra","tooling"];
+def E_CLASS: ["public","internal","confidential","restricted"];
 def E_REL:   ["contains","imports","depends_on","provides","consumes","calls","reads","writes","publishes","subscribes","enforces","builds","deploys_as","exposes","configured_by","uses_external","specified_by"];
 def A_REL:   {"depends-on":"depends_on","uses":"depends_on","requires":"depends_on","import":"imports","invokes":"calls","call":"calls","requests":"calls","implements":"provides","serves":"provides","emits":"publishes","produces":"publishes","sends":"publishes","listens":"subscribes","receives":"subscribes","queries":"reads","selects":"reads","loads":"reads","persists":"writes","stores":"writes","inserts":"writes","updates":"writes","saves":"writes","has":"contains","includes":"contains","owns":"contains","validates":"enforces","guards":"enforces","checks":"enforces","publishes-artifact":"builds","produces-artifact":"builds","build":"builds","deploys":"deploys_as","deploys-as":"deploys_as","deployed-as":"deploys_as","configured-by":"configured_by","reads-config":"configured_by","uses-external":"uses_external","specified-by":"specified_by","documented-by":"specified_by"};
 def SQL_ENGINES: ["postgres","mysql","sqlite","mssql","oracle"];
@@ -216,6 +222,7 @@ def shape($coll):
   . as $e
   | (if $coll == "components" then base_fields
        + {module_id: ((.module_id // "") | rel_path | sub("/+$"; "") | if . == "" then "." else . end), kind: (.kind | coerce(E_COMP; A_COMP; "other"))} + pick(["language"])
+       + (if ((.layer // "") | key | IN(E_LAYER[])) then {layer: (.layer | key)} else {} end)
     elif $coll == "interfaces" then
       (.kind // "" | key) as $rk
       | (if ($rk | IN("graphql","grpc","thrift","jsonrpc","json-rpc","twirp","connect")) then ($rk | coerce(E_RPC; A_RPC; "other")) else null end) as $proto
@@ -243,6 +250,8 @@ def shape($coll):
          source: (if ($vc | test("^(workspace|portal):")) then "workspace" elif ($vc | test("^(file|link|path):")) then "path"
                   elif ($vc | test("^(git\\+|git:|github:|https?://.*\\.git)")) then "git" else (.source | coerce(E_SRC; A_SRC; "registry")) end)}
       + pick(["version_constraint","resolved_version"])
+      + (if (.direct | type) == "boolean" then {direct: .direct} else {} end)
+      + (if ((.license // "") | tostring | test("^[A-Za-z0-9()][A-Za-z0-9.+:() -]*$")) then {license: (.license | tostring)} else {} end)
     elif $coll == "datastores" then
       ((.engine | coerce(E_ENG; A_ENG; "other"))) as $eng
       | ((.schema // "") | ident | if (SQL_ENGINES | index([$eng])) then ascii_downcase else . end
@@ -251,6 +260,8 @@ def shape($coll):
       | base_fields + {engine: $eng, access: (.access | coerce(E_ACC; A_ACC; "readwrite"))}
         + (if $sch != "" then {schema: $sch} else {} end) + (if $tbl != "" then {table: $tbl} else {} end)
         + (((.instance_key // "") | tostring | gsub("\\s+"; "-")) as $ik | if $ik != "" and ($ik | test("[:/@]") | not) then {instance_key: $ik} else {} end)
+        + (if ((.classification // "") | key | IN(E_CLASS[])) then {classification: (.classification | key)} else {} end)
+        + (if (.pii | type) == "boolean" then {pii: .pii} else {} end)
     elif $coll == "business_rules" then base_fields + {statement: ((.statement // .name // "unspecified") | tostring)} + (if (.applies_to|type) == "array" then {applies_to: (.applies_to | strs)} else {} end)
     elif $coll == "workflows" then base_fields + pick(["trigger"])
          + {steps: ([.steps[]? | select(type == "object") | {description: ((.description // .name // "step") | tostring)} + pick(["entity_id"]) + {o: (.order // 1e9)}]
@@ -271,6 +282,17 @@ def shape($coll):
       | base_fields + {name: $n, source: (.source | coerce(E_CSRC; A_CSRC; "env")),
                        is_secret: (if (.is_secret | type) == "boolean" then .is_secret
                                    else ($n | test("(secret|passw|pwd|token|api[_-]?key|private|credential|dsn|conn(ection)?[_-]?str|license[_-]?key|access[_-]?key|signing|(database|db|redis|mongo|mongodb|amqp|rabbit|broker|postgres|mysql|sql)[_-]?(url|uri))"; "i")) end)}
+    elif $coll == "commands" then
+      ((.command // .name // "") | tostring | gsub("[\\r\\n]+"; " ") | sub("^\\s+"; "") | sub("\\s+$"; "") | .[0:300]) as $cmd
+      | ((.cwd // ".") | rel_path | sub("/+$"; "") | if . == "" then "." else . end) as $cwd
+      | base_fields + {kind: (.kind | coerce(E_CMD; A_CMD; "other")), command: (if $cmd == "" then "unknown" else $cmd end),
+                       manifest_path: ((.manifest_path // ((.provenance // [])[0].path?) // "unknown") | rel_path)}
+        + (if $cwd != "." then {cwd: $cwd} else {} end)
+    elif $coll == "invariants" then
+      (.kind | coerce(E_INV; A_INV; "constraint")) as $ik
+      | base_fields + {kind: $ik, statement: ((.statement // .name // "unspecified") | tostring | gsub("[\\r\\n]+"; " ") | .[0:200])}
+        + (if (.applies_to | type) == "array" then {applies_to: (.applies_to | strs)} else {} end)
+        + (if $ik == "obligation" and (.obligates | type) == "array" then {obligates: ([.obligates[] | tostring | rel_path] | map(select(. != "" and (in_kb | not))) | unique)} else {} end)
     elif $coll == "external_services" then
       ((.domain // .url // .name // "unknown") | tostring | sub("^[a-zA-Z]+://"; "") | sub("^[^@/]*@"; "") | split("/")[0] | sub(":[0-9]+$"; "") | ascii_downcase | gsub("[^a-z0-9.-]"; "")) as $d
       | base_fields + {domain: $d, category: (.category | coerce(E_XCAT; A_XCAT; "other"))} + pick(["vendor"])
@@ -283,6 +305,7 @@ def shape($coll):
                    elif ($sp | test("openapi"; "i")) then "openapi" elif ($sp | test("\\.avsc$")) then "avro" elif ($sp | test("\\.wsdl$")) then "wsdl" else "other" end)}
       + pick(["version"])
     else base_fields end)
+  | if $coll == "config_keys" and (($e.classification // "") | key | IN(E_CLASS[])) then .classification = ($e.classification | key) else . end
   | . + ($e | xfields);
 
 # expand multi-method HTTP routes into one entity per method; remember the base local id
@@ -298,7 +321,7 @@ def merge_group: (sort_by(.confidence | rank) | .[0]) as $best
 
 # ---------- pipeline ----------
 . as $draft
-| ["components","interfaces","dependencies","datastores","business_rules","workflows","artifacts","services","config_keys","external_services","api_specs"] as $colls
+| ["components","interfaces","dependencies","datastores","business_rules","workflows","artifacts","services","config_keys","external_services","api_specs","commands","invariants"] as $colls
 | def ext_domain_ok: ((.domain // .url // .name // "") | tostring | sub("^[a-zA-Z]+://"; "") | sub("^[^@/]*@"; "") | split("/")[0] | sub(":[0-9]+$"; "") | ascii_downcase | gsub("[^a-z0-9.-]"; "")) | test("^[a-z0-9-]+(\\.[a-z0-9-]+)+$");
   [ $colls[] as $c | ($draft.entities[$c] // [])[] | select(type == "object")
     | select($c != "components" or (.module_id | rel_path | in_kb | not))
@@ -308,8 +331,8 @@ def merge_group: (sort_by(.confidence | rank) | .[0]) as $best
     | .ent.id = (.ent | ckb_derive_id($c)) ] as $shaped
 | ( [ $shaped[] | select(.ent.id == null) ]
     | group_by(.coll) | map(
-        (.[0].coll | if . == "business_rules" then "business_rule" else "workflow" end) as $t
-        | map(.ent.name as $n | .s = ($n | slug_or($n)))
+        (.[0].coll | if . == "business_rules" then "business_rule" elif . == "invariants" then "invariant" else "workflow" end) as $t
+        | map(.ent.name as $n | .s = ((if .coll == "invariants" then .ent.kind + ":" else "" end) + ($n | slug_or($n))))
         | sort_by([.s, .ent.name, (.ent.provenance[0].path // ""), (.ent.provenance[0].line // 0), (.ent.statement // "")])
         | group_by(.s)
         | map(to_entries | map(.key as $k | .value | .ent.id = "\($t):\(.s)" + (if $k > 0 then "-\($k + 1)" else "" end) | del(.s))) | add)
@@ -327,6 +350,8 @@ def merge_group: (sort_by(.confidence | rank) | .[0]) as $best
   ( $colls | map(. as $c | {key: $c, value: (
       [ $all[] | select(.coll == $c) | .ent ] | group_by(.id) | map(merge_group)
       | map(if $c == "business_rules" and has("applies_to") then .applies_to |= ([.[] | remap_all[]] | unique) | (if .applies_to == [] then del(.applies_to) else . end) else . end)
+      | map(if $c == "invariants" and has("applies_to") then .applies_to |= ([.[] | . as $x | if ($x | test("^[a-z_]+:")) then ($x | remap_all[]) elif ($idmap[$x]) then $idmap[$x] else $x end] | unique) | (if .applies_to == [] then del(.applies_to) else . end) else . end)
+      | map(if $c == "invariants" and .kind == "obligation" and ((.obligates // []) | length) == 0 then .kind = "constraint" | del(.obligates) else . end)
       | map(if $c == "workflows" then .steps |= map(if has("entity_id") then (.entity_id | remap) as $m | (if $m then .entity_id = $m else del(.entity_id) end) else . end) else . end)
       | sort_by(.id)) }) | from_entries | with_entries(select(.value | length > 0)) ) as $entities
 | (reduce ($entities.interfaces // [])[] as $i ({}; .[$i.id] = $i.role)) as $role_of
@@ -337,7 +362,12 @@ def merge_group: (sort_by(.confidence | rank) | .[0]) as $best
   ( [ ($entities.interfaces // [])[] | select(.provenance != [] and (.provenance | length) > 0) | . as $i | (comp_for($i.provenance[0].path)) as $c
         | select($c != null) | {from: $c.id, to: $i.id, kind: $i.role, confidence: "inferred", provenance: $i.provenance} ]
   + [ ($entities.dependencies // [])[] | select(.provenance != [] and (.provenance | length) > 0) | . as $d | (comp_for($d.manifest_path)) as $c
-        | select($c != null) | {from: $c.id, to: $d.id, kind: "depends_on", confidence: "inferred", provenance: $d.provenance} ] ) as $derived
+        | select($c != null) | {from: $c.id, to: $d.id, kind: "depends_on", confidence: "inferred", provenance: $d.provenance} ]
+  # v0.3: every command is declared by the component whose directory holds it (R13); confidence follows the command's own claim
+  + [ ($entities.commands // [])[] | . as $k | (comp_for($k.cwd // ($k.manifest_path | if test("/") then sub("/[^/]*$"; "") else "." end))) as $c
+        | select($c != null) | {from: $c.id, to: $k.id, kind: "declares", confidence: $k.confidence, provenance: $k.provenance} ] ) as $derived
+| ([ ($entities.commands // [])[] | select((comp_for(.cwd // (.manifest_path | if test("/") then sub("/[^/]*$"; "") else "." end))) == null) | "dropped command no component declares (R13): \(.id)" ]) as $cmd_warnings
+| ($entities | if has("commands") then .commands |= map(select((comp_for(.cwd // (.manifest_path | if test("/") then sub("/[^/]*$"; "") else "." end))) != null)) | (if .commands == [] then del(.commands) else . end) else . end) as $entities
 | ( [ ($entities.interfaces // [])[] | select(.provenance != [] and (.provenance | length) > 0) | select(comp_for(.provenance[0].path) == null) | "no component contains interface, so no provides/consumes edge was derived: \(.id)" ]
   + [ ($entities.dependencies // [])[] | select(.provenance != [] and (.provenance | length) > 0) | select(comp_for(.manifest_path) == null) | "no component contains dependency manifest, so no depends_on edge was derived: \(.id)" ] ) as $derive_warnings
 | def rel_ok: . as $r | (ckb_relation_rules[$r.kind]) as $rule | ($r.from | ckb_prefix) as $fp | ($r.to | ckb_prefix) as $tp
@@ -357,20 +387,28 @@ def merge_group: (sort_by(.confidence | rank) | .[0]) as $best
                    elif $n.inferred == 0 and $n.unknown == 0 then "confirmed"
                    elif $n.unknown > ($n.confirmed + $n.inferred) then "unknown"
                    else "inferred" end)}) as $summary
-| (($draft.repo_profile // {}) | if type == "object" then
+| ((($draft.repo_profile // {}) | if type == "object" then
      ({} + (if (.languages | type) == "array" then {languages: ([.languages[] | if type == "string" then {name: ., files: 0} else {name: (.name | tostring), files: ((.files // 0) | (tonumber? // 0) | floor)} end] | unique_by(.name) | sort_by([-.files, .name]))} else {} end)
          + (if (.frameworks | type) == "array" then {frameworks: (.frameworks | strs | unique)} else {} end)
          + (if (.build_tools | type) == "array" then {build_tools: (.build_tools | strs | unique)} else {} end)
          + (if (.license | type) == "string" and .license != "" then {license} else {} end)
          + (if (.owners | type) == "array" then {owners: ([.owners[] | if type == "string" then {name: ., source: "other"} else {name: (.name | tostring), source: ((.source // "other") | tostring | if IN("codeowners","catalog-info","manifest","other") then . else "other" end)} end] | unique_by(.name))} else {} end))
-   else {} end) as $profile0
+   else {} end)
+  + (($draft.repo_profile // {}) | if type == "object" then
+       (if (.generated_globs | type) == "array" then {generated_globs: (.generated_globs | strs | map(select(. != "" and (in_kb | not))) | unique)} else {} end)
+       + (if (.vendored_globs | type) == "array" then {vendored_globs: (.vendored_globs | strs | map(select(. != "" and (in_kb | not))) | unique)} else {} end)
+       + (if (.taxonomy | type) == "object" then {taxonomy: (.taxonomy | {domain: (.domain | if type == "string" then slug else null end), system: (.system | if type == "string" then slug else null end),
+             lifecycle: (.lifecycle | if type == "string" then (key | if IN("experimental","production","deprecated","retired") then . else null end) else null end),
+             tier: (.tier | if type == "string" then (key | if IN("critical","high","medium","low") then . else null end) else null end),
+             tags: ((.tags // []) | strs | map(slug) | map(select(. != null)) | unique)} | with_entries(select(.value != null and .value != [])))} else {} end)
+     else {} end)) as $profile0
 | (if ($profile0 | length) > 0 then ({languages: [], frameworks: [], build_tools: [], owners: []} + $profile0) else {} end) as $profile
-| {artifact: ({ckb_version: "0.2", repo: $repo, generator: $generator}
+| {artifact: ({ckb_version: "0.3", repo: ($repo + {key: ($repo | ckb_repo_key)}), generator: $generator}
               + (if ($profile | length) > 0 then {repo_profile: $profile} else {} end)
               + {confidence_summary: $summary, entities: $entities}
               + (if ($relations | length) > 0 then {relations: $relations} else {} end)),
    idmap: (reduce ($locals[] | select(.value | length == 1)) as $l ({}; .[$l.key] = $l.value[0])),
-   warnings: ($derive_warnings + [ $colls[] as $c | ($draft.entities[$c] // [])[] | select(type == "object") | select(downgraded) | "downgraded to unknown (no verifiable provenance): \($c)/\(.id // .name)" ]
+   warnings: ($derive_warnings + $cmd_warnings + [ $colls[] as $c | ($draft.entities[$c] // [])[] | select(type == "object") | select(downgraded) | "downgraded to unknown (no verifiable provenance): \($c)/\(.id // .name)" ]
               + [ ($draft.relations // [])[] | select(type == "object") | select(downgraded) | "downgraded to unknown (no verifiable provenance): relation \(.from) -> \(.to)" ]
               + [ ($draft.relations // [])[] | select(type != "object" or ((.from and .to and .kind) | not)) | "dropped malformed relation" ]
               + [ ($draft.relations // [])[] | select(type == "object" and .kind and (.kind | enum_ok(E_REL; A_REL) | not)) | "dropped relation with unknown kind '\(.kind)': \(.from) -> \(.to)" ]

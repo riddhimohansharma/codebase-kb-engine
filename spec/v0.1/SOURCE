@@ -1,5 +1,5 @@
 repository=https://github.com/riddhimohansharma/codebase-kb-spec.git
-commit=7a3d7bd9f778d77849c1d54dd39123e9a33e4168
+commit=5f429e16fafadfea4ba1e3f92da704899810d458
 version=0.1
-synced_at=2026-10-15T06:49:39Z
+synced_at=2026-10-15T18:19:49Z
 files=ckb.schema.json semantic.jq

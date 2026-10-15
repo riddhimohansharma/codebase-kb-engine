@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 pass=0; fail=0
 ok(){ if eval "$2"; then pass=$((pass + 1)); echo "PASS $1"; else fail=$((fail + 1)); echo "FAIL $1"; fi; }
 LINES='{"src/api/routes.ts":50,"src/worker/job.ts":50,"src/worker/sub/x.ts":50,"package.json":50,"src/worker/package.json":50,"lib/orphan.ts":50,"app.ts":50}'
-norm(){ jq -c --argjson repo '{"url":"https://github.com/a/b","branch":"main","commit_sha":"0123456789abcdef0123456789abcdef01234567","generated_at":"2026-10-15T00:00:00Z"}' --argjson generator '{"name":"x","version":"1"}' --argjson roots '[]' --argjson lines "$LINES" -L "$ROOT/spec/v0.2" -f "$ROOT/scripts/normalize.jq" <<<"$1"; }
+norm(){ jq -c --argjson repo '{"url":"https://github.com/a/b","branch":"main","commit_sha":"0123456789abcdef0123456789abcdef01234567","generated_at":"2026-10-15T00:00:00Z"}' --argjson generator '{"name":"x","version":"1"}' --argjson roots '[]' --argjson lines "$LINES" -L "$ROOT/spec/v0.3" -f "$ROOT/scripts/normalize.jq" <<<"$1"; }
 P(){ echo "{\"path\":\"$1\",\"line\":$2}"; }
 comp(){ echo "{\"id\":\"c-$1\",\"name\":\"$1\",\"module_id\":\"$2\",\"kind\":\"service\",\"confidence\":\"confirmed\",\"provenance\":[$(P "$3" 1)]}"; }
 iface(){ echo "{\"id\":\"i-$1\",\"name\":\"$1\",\"kind\":\"http\",\"role\":\"$2\",\"service_key\":\"s\",\"http\":{\"method\":\"GET\",\"path\":\"/$1\"},\"confidence\":\"confirmed\",\"provenance\":[$(P "$3" 3)]}"; }
