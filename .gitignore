@@ -7,3 +7,15 @@
 # local planning docs — never published
 ckb-implementation-plan.md
 *.plan.md
+
+# Caches and local environments (never commit; rebuilt on demand)
+__pycache__/
+*.pyc
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+node_modules/
+.next/
+!tests/fixtures/**/node_modules/
