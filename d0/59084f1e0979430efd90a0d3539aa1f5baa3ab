@@ -1,0 +1,20 @@
+.gitignore
+  s_c46c9539b17f37::t_1f727ab93f1ce8 10-20
+  s_c46c9539b17f37::t_af5a139c19d7a4 21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.3",
+  "base_commit_sha": "d059084f1e0979430efd90a0d3539aa1f5baa3ab",
+  "prompts": {},
+  "sessions": {
+    "s_c46c9539b17f37": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91f8c0ca-b4ff-413f-bf9e-21fe2146b19a",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Riddhi Mohan Sharma <ridhimohansharma@gmail.com>"
+    }
+  }
+}
