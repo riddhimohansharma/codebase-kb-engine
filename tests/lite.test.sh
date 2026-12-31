@@ -32,6 +32,8 @@ ok "lint: bullet before capability"        'lint_fails "- [f] x\n" "bullet befor
 "$I" --propose "$FX/ckb.json" > "$T/rt/INTENT.md"
 ok "propose: output lints"                 '"$I" "$T/rt" --lint >/dev/null'
 ok "propose: round-trips the artifact"     '[ "$("$I" "$T/rt" | jq -cS "[.portfolio, [.features[] | [.key,.capability,.statement,.status,.value]]]")" = "$(jq -cS "[.portfolio, [.entities.features | sort_by(.capability,.key)[] | [.key,.capability,.statement,.status,.value]]]" "$FX/ckb.json")" ]'
+cp "$FX/ckb.json" "$T/rt/ckb.json"; "$I" --propose "$T/rt" >/dev/null
+ok "propose: kb dir writes intent.proposed.md" 'cmp -s "$T/rt/intent.proposed.md" "$T/rt/INTENT.md"'
 
 # ================= cost =================
 R="$T/repo"; mkdir -p "$R/src/orders/__tests__" "$T/kb"; git -C "$R" init -q -b main

@@ -2,14 +2,26 @@
 # intent.sh — parse INTENT.md (declared product intent) into CKB v0.4 capabilities and features.
 # Usage: intent.sh <repo_root> [--lint]     JSON {portfolio, capabilities, features} on stdout; {} when there is no file
 #        intent.sh --propose <ckb.json>     proposed INTENT.md from the artifact's capabilities and features
-# Reads INTENT.md, else docs/INTENT.md. Writes nothing. Exit: 0 · 1 lint failure · 2 usage.
+#        intent.sh --propose <kb_dir>       the same from <kb_dir>/ckb.json, written to <kb_dir>/intent.proposed.md
+# Reads INTENT.md, else docs/INTENT.md. Writes nothing else. Exit: 0 · 1 lint failure · 2 usage.
 # bash 3.2+, jq 1.6+.
 set -euo pipefail
 die(){ echo "intent: $*" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || die "jq is required"
 
 if [ "${1:-}" = --propose ]; then
-  [ $# -eq 2 ] && [ -f "$2" ] || die "usage: intent.sh --propose <ckb.json>"
+  [ $# -eq 2 ] || die "usage: intent.sh --propose <ckb.json|kb_dir>"
+  if [ -d "$2" ]; then
+    out="$2/intent.proposed.md"
+    [ -f "$2/ckb.json" ] || die "no ckb.json in $2"
+    [ ! -L "$out" ] || die "refusing to write through a symlink: $out"
+    tmp="$(mktemp "$out.XXXXXX")"; trap 'rm -f "$tmp"' EXIT
+    "$0" --propose "$2/ckb.json" > "$tmp"
+    chmod 644 "$tmp"; mv "$tmp" "$out"
+    echo "INTENT_PROPOSED=$out"
+    exit 0
+  fi
+  [ -f "$2" ] || die "no such file: $2"
   jq -r '
     def one: tostring | gsub("[\r\n]+"; " ") | sub("^[\\s#-]+"; "");
     (.entities.capabilities // [] | sort_by(.key)) as $cs
