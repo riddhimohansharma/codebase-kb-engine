@@ -43,7 +43,7 @@ ok "output is sorted and deterministic"                         '[ "$("$C" "$R")
 ok "a repo with no manifests gives an empty list, not an error" 'mkdir -p "$T/e" && git -C "$T/e" init -q -b main && echo x > "$T/e/a" && commit "$T/e" && "$C" "$T/e" | jq -e ".entities.commands == []" >/dev/null'
 ok "usage errors exit 2"                                        '"$C" >/dev/null 2>&1; [ $? -eq 2 ] && "$C" "$T/nope" >/dev/null 2>&1; [ $? -eq 2 ]'
 
-# finalize: commands become v0.3 entities, each declared by the component that holds it (R13), and the artifact validates
+# finalize: commands become entities, each declared by the component that holds it (R13), and the artifact validates
 "$ROOT/scripts/resolve-kb.sh" "$R" >/dev/null; KB="$R/.ckb"
 jq -n '{entities: {components: [
    {id: "root", name: "root", module_id: ".", kind: "service", confidence: "confirmed", provenance: [{path: "package.json", line: 1}]},
@@ -52,11 +52,11 @@ jq -n '{entities: {components: [
 cp "$ROOT"/tests/fixtures/docs/good/*.md "$KB/"
 "$ROOT/scripts/finalize.sh" "$R" "$KB" > "$T/f.out" 2>&1
 A="$KB/ckb.json"
-ok "finalize emits a v0.3 artifact with repo.key"               '[ "$(jq -r .ckb_version "$A")" = 0.3 ] && [ "$(jq -r .repo.key "$A")" != null ]'
+ok "finalize emits a v0.4 artifact with repo.key"               '[ "$(jq -r .ckb_version "$A")" = 0.4 ] && [ "$(jq -r .repo.key "$A")" != null ]'
 ok "finalize adds the derived commands"                         '[ "$(jq ".entities.commands | length" "$A")" -ge 8 ]'
 ok "every command is declared by exactly its nearest component (R13)" '[ "$(jq "[.relations[] | select(.kind == \"declares\")] | length" "$A")" = "$(jq ".entities.commands | length" "$A")" ] && jq -e "[.relations[] | select(.kind == \"declares\" and (.to | contains(\"go-test\")))][0].from == \"component:svc\"" "$A" >/dev/null'
 ok "command ids follow the spec derivation (R8) and the artifact passes schema + semantic" '[ "$(jq -r ".validation.structural + \"/\" + .validation.semantic" "$KB/manifest.json")" = "pass/pass" ] || [ "$(jq -r .validation.structural "$KB/manifest.json")" = skipped ]'
-ok "spec semantic rules (v0.3) pass on the artifact"           '[ "$(jq -r -L "$ROOT/spec/v0.3" -f "$ROOT/spec/v0.3/semantic.jq" "$A" | jq length)" = 0 ]'
+ok "spec semantic rules (v0.4) pass on the artifact"           '[ "$(jq -r -L "$ROOT/spec/v0.4" -f "$ROOT/spec/v0.4/semantic.jq" "$A" | jq length)" = 0 ]'
 ok "kbq view commands answers from the artifact"                '"$ROOT/scripts/kbq.sh" view "$KB" commands test | jq -e "map(.command) | index(\"bundle exec rspec\") != null" >/dev/null'
 ok "an uncited fixture manifest does not gate completeness, but stays visible in coverage" '! grep -q "manifest not cited: tests/fixtures" "$T/f.out" && jq -e ".coverage.buckets.manifests.uncited | index(\"tests/fixtures/x/package.json\") != null" "$A" >/dev/null'
 echo "commands tests: $pass passed, $fail failed"
