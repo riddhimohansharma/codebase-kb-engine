@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # validate.sh — check a ckb.json against the vendored CKB spec: JSON Schema (structural) + semantic rules R1–R6.
-# Usage: validate.sh <ckb.json>   (spec version chosen from the artifact's ckb_version; v0.1 and v0.2 vendored)
+# Usage: validate.sh <ckb.json>   (spec version chosen from the artifact's ckb_version; v0.1–v0.4 vendored; engine emits 0.4)
 # Last stdout line: RESULT=PASS|FAIL STRUCTURAL=pass|fail|skipped SEMANTIC=pass|fail
 # Exit: 0 PASS · 1 FAIL · 2 usage/unreadable. Structural check needs `uvx` (uv); if absent it is reported as skipped, never as pass.
 set -uo pipefail

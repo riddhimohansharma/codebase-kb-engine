@@ -16,7 +16,7 @@ rc=0
 for VER in "${vers[@]}"; do
   DST="$ROOT/spec/v$VER"; tmp="$(mktemp -d)"
   if git -C "$SRC" cat-file -e "HEAD:schema/v$VER/semantic.jq" 2>/dev/null; then files="ckb.schema.json semantic.jq derive.jq"
-    for opt in views.jq resolve.jq cyclonedx.jq migrate-from-0.2.jq; do git -C "$SRC" cat-file -e "HEAD:schema/v$VER/$opt" 2>/dev/null && files="$files $opt"; done
+    for opt in views.jq resolve.jq cyclonedx.jq migrate-from-0.2.jq migrate-from-0.3.jq lineage.jq; do git -C "$SRC" cat-file -e "HEAD:schema/v$VER/$opt" 2>/dev/null && files="$files $opt"; done
     for f in $files; do git -C "$SRC" show "HEAD:schema/v$VER/$f" > "$tmp/$f"; done
   else files="ckb.schema.json semantic.jq"
     git -C "$SRC" show "HEAD:schema/v$VER/ckb.schema.json" > "$tmp/ckb.schema.json"; git -C "$SRC" show "HEAD:tests/semantic.jq" > "$tmp/semantic.jq"
