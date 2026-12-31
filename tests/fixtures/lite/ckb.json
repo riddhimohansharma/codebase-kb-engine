@@ -1,0 +1,830 @@
+{
+  "ckb_version": "0.4",
+  "repo": {
+    "url": "https://github.com/example/orders-service",
+    "branch": "main",
+    "commit_sha": "89abcdef0123456789abcdef0123456789abcdef",
+    "generated_at": "2026-09-30T12:00:00Z",
+    "key": "github.com/example/orders-service"
+  },
+  "portfolio": {
+    "product": "orders",
+    "product_name": "Orders",
+    "business_unit": "commerce"
+  },
+  "lineage": {
+    "prior_commit": "76543210fedcba9876543210fedcba9876543210",
+    "added": [
+      "capability:fulfilment",
+      "feature:order-tracking"
+    ],
+    "removed": [
+      "feature:gift-wrap"
+    ],
+    "changed": [
+      "business_rule:refund-window"
+    ]
+  },
+  "entities": {
+    "capabilities": [
+      {
+        "id": "capability:checkout",
+        "name": "Checkout",
+        "key": "checkout",
+        "statement": "Turn a cart into a paid order.",
+        "source": "intent",
+        "confidence": "confirmed",
+        "provenance": [
+          {
+            "path": "INTENT.md",
+            "line": 4
+          }
+        ]
+      },
+      {
+        "id": "capability:fulfilment",
+        "name": "Fulfilment",
+        "key": "fulfilment",
+        "statement": "Keep customers informed until delivery.",
+        "source": "inferred",
+        "confidence": "inferred",
+        "provenance": [
+          {
+            "path": "README.md",
+            "line": 3
+          }
+        ]
+      }
+    ],
+    "features": [
+      {
+        "id": "feature:place-order",
+        "name": "Place order",
+        "key": "place-order",
+        "capability": "capability:checkout",
+        "statement": "A customer places and pays for an order.",
+        "status": "keep",
+        "value": "Primary revenue path",
+        "source": "intent",
+        "confidence": "confirmed",
+        "provenance": [
+          {
+            "path": "INTENT.md",
+            "line": 5
+          }
+        ],
+        "cost": {
+          "components": 1,
+          "interfaces": 3,
+          "datastores": 2,
+          "dependencies": 2,
+          "rules": 1,
+          "workflows": 1,
+          "churn_90d": 14,
+          "authors_90d": 3,
+          "last_changed": "2026-09-28",
+          "has_tests": true
+        }
+      },
+      {
+        "id": "feature:refunds",
+        "name": "Refunds",
+        "key": "refunds",
+        "capability": "capability:checkout",
+        "statement": "Refund an order inside the refund window.",
+        "status": "improve",
+        "source": "intent",
+        "confidence": "confirmed",
+        "provenance": [
+          {
+            "path": "INTENT.md",
+            "line": 6
+          }
+        ],
+        "cost": {
+          "components": 0,
+          "interfaces": 0,
+          "datastores": 0,
+          "dependencies": 0,
+          "rules": 1,
+          "workflows": 0,
+          "churn_90d": 2,
+          "authors_90d": 1,
+          "last_changed": "2026-09-28",
+          "has_tests": true
+        }
+      },
+      {
+        "id": "feature:order-tracking",
+        "name": "Order tracking",
+        "key": "order-tracking",
+        "capability": "capability:fulfilment",
+        "statement": "Stream order status changes to the customer.",
+        "source": "inferred",
+        "confidence": "inferred",
+        "provenance": [
+          {
+            "path": "src/orders/stream.ts",
+            "line": 1
+          }
+        ],
+        "cost": {
+          "components": 0,
+          "interfaces": 1,
+          "datastores": 0,
+          "dependencies": 0,
+          "rules": 0,
+          "workflows": 0,
+          "churn_90d": 5,
+          "authors_90d": 1,
+          "last_changed": "2026-09-28",
+          "has_tests": false
+        }
+      }
+    ],
+    "workflows": [
+      {
+        "id": "workflow:place-order",
+        "name": "Place order",
+        "trigger": "POST /orders",
+        "steps": [
+          {
+            "order": 1,
+            "description": "Persist order",
+            "entity_id": "datastore:postgres:ORDERS_DATABASE_URL:public.orders"
+          },
+          {
+            "order": 2,
+            "description": "Charge payment",
+            "entity_id": "interface:http:consumes:payments-service:POST:/payments"
+          },
+          {
+            "order": 3,
+            "description": "Emit orders.created",
+            "entity_id": "interface:event:provides:kafka:orders.created"
+          }
+        ],
+        "confidence": "confirmed",
+        "provenance": [
+          {
+            "path": "src/orders/place-order.ts",
+            "line": 5,
+            "end_line": 60
+          }
+        ]
+      }
+    ],
+    "business_rules": [
+      {
+        "id": "business_rule:orders-over-limit-need-review",
+        "name": "High-value review",
+        "statement": "Orders above 10000 USD are held for manual review.",
+        "applies_to": [
+          "component:src/orders"
+        ],
+        "confidence": "inferred",
+        "provenance": [
+          {
+            "path": "src/orders/rules.ts",
+            "line": 40
+          }
+        ]
+      },
+      {
+        "id": "business_rule:refund-window",
+        "name": "Refund window",
+        "statement": "Refund window length could not be determined from code.",
+        "confidence": "unknown",
+        "provenance": []
+      }
+    ],
+    "components": [
+      {
+        "id": "component:src",
+        "name": "src",
+        "module_id": "src",
+        "kind": "module",
+        "language": "typescript",
+        "confidence": "confirmed",
+        "provenance": [
+          {
+            "path": "src/index.ts",
+            "line": 1
+          }
+        ]
+      },
+      {
+        "id": "component:src/orders",
+        "name": "orders",
+        "module_id": "src/orders",
+        "kind": "service",
+        "language": "typescript",
+        "x-owner-team": "orders",
+        "confidence": "confirmed",
+        "provenance": [
+          {
+            "path": "src/orders/index.ts",
+            "line": 1
+          }
+        ]
+      },
+      {
+        "id": "component:src/lib",
+        "name": "lib",
+        "module_id": "src/lib",
+        "kind": "library",
+        "language": "typescript",
+        "confidence": "confirmed",
+        "provenance": [
+          {
+            "path": "src/lib/index.ts",
+            "line": 1
+          }
+        ]
+      },
+      {
+        "id": "component:packages/orders-client",
+        "name": "orders-client",
+        "module_id": "packages/orders-client",
+        "kind": "library",
+        "language": "typescript",
+        "confidence": "confirmed",
+        "provenance": [
+          {
+            "path": "packages/orders-client/src/index.ts",
+            "line": 1
+          }
+        ]
+      }
+    ],
+    "interfaces": [
+      {
+        "id": "interface:http:provides:orders-service:GET:/orders/{order_id}",
+        "name": "Get order",
+        "kind": "http",
+        "role": "provides",
+        "service_key": "orders-service",
+        "http": {
+          "method": "GET",
+          "normalized_path": "/orders/{order_id}"
+        },
+        "confidence": "confirmed",
+        "provenance": [
+          {
+            "path": "src/orders/routes.ts",
+            "line": 14,
+            "end_line": 32
+          }
+        ]
+      },
+      {
+        "id": "interface:http:consumes:payments-service:POST:/payments",
+        "name": "Charge payment",
+        "kind": "http",
+        "role": "consumes",
+        "http": {
+          "method": "POST",
+          "normalized_path": "/payments",
+          "host": "payments-service"
+        },
+        "confidence": "inferred",
+        "provenance": [
+          {
+            "path": "src/orders/payments-client.ts",
+            "line": 8
+          }
+        ]
+      },
+      {
+        "id": "interface:event:provides:kafka:orders.created",
+        "name": "Order created event",
+        "kind": "event",
+        "role": "provides",
+        "event": {
+          "transport": "kafka",
+          "topic": "orders.created"
+        },
+        "confidence": "confirmed",
+        "provenance": [
+          {
+            "path": "src/orders/events.ts",
+            "line": 21
+          }
+        ]
+      },
+      {
+        "id": "interface:event:consumes:kafka:payments.settled",
+        "name": "Payment settled event",
+        "kind": "event",
+        "role": "consumes",
+        "event": {
+          "transport": "kafka",
+          "topic": "payments.settled"
+        },
+        "confidence": "confirmed",
+        "provenance": [
+          {
+            "path": "src/orders/events.ts",
+            "line": 40
+          }
+        ]
+      },
+      {
+        "id": "interface:websocket:provides:orders-service:/orders/stream",
+        "name": "Order status stream",
+        "kind": "websocket",
+        "role": "provides",
+        "service_key": "orders-service",
+        "websocket": {
+          "normalized_path": "/orders/stream"
+        },
+        "confidence": "confirmed",
+        "provenance": [
+          {
+            "path": "src/orders/stream.ts",
+            "line": 9
+          }
+        ]
+      },
+      {
+        "id": "interface:rpc:consumes:grpc:payments.v1.PaymentService/Refund",
+        "name": "Refund payment",
+        "kind": "rpc",
+        "role": "consumes",
+        "rpc": {
+          "protocol": "grpc",
+          "service": "payments.v1.PaymentService",
+          "method": "Refund"
+        },
+        "confidence": "confirmed",
+        "provenance": [
+          {
+            "path": "src/orders/refunds.ts",
+            "line": 12
+          }
+        ]
+      },
+      {
+        "id": "interface:library:provides:createOrdersClient",
+        "name": "createOrdersClient",
+        "kind": "library",
+        "role": "provides",
+        "symbol": "createOrdersClient",
+        "confidence": "confirmed",
+        "provenance": [
+          {
+            "path": "packages/orders-client/src/index.ts",
+            "line": 3
+          }
+        ]
+      }
+    ]
+  },
+  "relations": [
+    {
+      "from": "component:src",
+      "to": "component:src/orders",
+      "kind": "contains",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/index.ts",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "from": "component:src",
+      "to": "component:src/lib",
+      "kind": "contains",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/index.ts",
+          "line": 3
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "component:src/lib",
+      "kind": "imports",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/orders/index.ts",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "dependency:pkg:npm/%40example/money@package.json",
+      "kind": "depends_on",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/orders/pricing.ts",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "dependency:pkg:npm/express@package.json",
+      "kind": "depends_on",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/orders/server.ts",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "from": "component:packages/orders-client",
+      "to": "dependency:pkg:npm/%40example/http-kit@packages/orders-client/package.json",
+      "kind": "depends_on",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "packages/orders-client/src/index.ts",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "from": "component:packages/orders-client",
+      "to": "component:src/lib",
+      "kind": "depends_on",
+      "confidence": "inferred",
+      "provenance": [
+        {
+          "path": "packages/orders-client/tsconfig.json",
+          "line": 6
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "interface:http:provides:orders-service:GET:/orders/{order_id}",
+      "kind": "provides",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/orders/routes.ts",
+          "line": 14
+        }
+      ]
+    },
+    {
+      "from": "component:packages/orders-client",
+      "to": "interface:library:provides:createOrdersClient",
+      "kind": "provides",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "packages/orders-client/src/index.ts",
+          "line": 3
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "interface:http:consumes:payments-service:POST:/payments",
+      "kind": "consumes",
+      "confidence": "inferred",
+      "provenance": [
+        {
+          "path": "src/orders/payments-client.ts",
+          "line": 8
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "interface:rpc:consumes:grpc:payments.v1.PaymentService/Refund",
+      "kind": "calls",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/orders/refunds.ts",
+          "line": 12
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "datastore:redis:_:order-cache",
+      "kind": "reads",
+      "confidence": "inferred",
+      "provenance": [
+        {
+          "path": "src/orders/cache.ts",
+          "line": 10
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "datastore:postgres:ORDERS_DATABASE_URL:public.orders",
+      "kind": "writes",
+      "x-weight": 3,
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/orders/repo.ts",
+          "line": 18
+        }
+      ]
+    },
+    {
+      "from": "interface:http:provides:orders-service:GET:/orders/{order_id}",
+      "to": "datastore:postgres:ORDERS_DATABASE_URL:public.orders",
+      "kind": "reads",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/orders/routes.ts",
+          "line": 20
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "interface:event:provides:kafka:orders.created",
+      "kind": "publishes",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/orders/events.ts",
+          "line": 21
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "interface:websocket:provides:orders-service:/orders/stream",
+      "kind": "publishes",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/orders/stream.ts",
+          "line": 15
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "interface:event:consumes:kafka:payments.settled",
+      "kind": "subscribes",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/orders/events.ts",
+          "line": 40
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "business_rule:orders-over-limit-need-review",
+      "kind": "enforces",
+      "confidence": "inferred",
+      "provenance": [
+        {
+          "path": "src/orders/rules.ts",
+          "line": 40
+        }
+      ]
+    },
+    {
+      "from": "component:packages/orders-client",
+      "to": "artifact:pkg:npm/%40example/orders-client",
+      "kind": "builds",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "packages/orders-client/package.json",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "artifact:pkg:docker/example/orders-service",
+      "kind": "builds",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "Dockerfile",
+          "line": 5
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "service:orders-service",
+      "kind": "deploys_as",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "deploy/k8s/deployment.yaml",
+          "line": 20
+        }
+      ]
+    },
+    {
+      "from": "service:orders-service",
+      "to": "interface:http:provides:orders-service:GET:/orders/{order_id}",
+      "kind": "exposes",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "deploy/k8s/service.yaml",
+          "line": 8
+        }
+      ]
+    },
+    {
+      "from": "datastore:postgres:ORDERS_DATABASE_URL:public.orders",
+      "to": "config:env:ORDERS_DATABASE_URL",
+      "kind": "configured_by",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/orders/db.ts",
+          "line": 3
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "config:env:STRIPE_API_KEY",
+      "kind": "configured_by",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/orders/stripe.ts",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "from": "service:orders-service",
+      "to": "config:k8s_configmap:LOG_LEVEL",
+      "kind": "configured_by",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "deploy/k8s/deployment.yaml",
+          "line": 30
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "to": "external:api.stripe.com",
+      "kind": "uses_external",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/orders/stripe.ts",
+          "line": 5
+        }
+      ]
+    },
+    {
+      "from": "interface:http:provides:orders-service:GET:/orders/{order_id}",
+      "to": "api_spec:openapi/orders.yaml",
+      "kind": "specified_by",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "openapi/orders.yaml",
+          "line": 12
+        }
+      ]
+    },
+    {
+      "from": "component:src",
+      "to": "command:test:npm-test",
+      "kind": "declares",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "package.json",
+          "line": 8
+        }
+      ]
+    },
+    {
+      "from": "component:src",
+      "to": "command:build:npm-run-build",
+      "kind": "declares",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "package.json",
+          "line": 7
+        }
+      ]
+    },
+    {
+      "from": "workflow:place-order",
+      "kind": "realizes",
+      "to": "feature:place-order",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "src/orders/place-order.ts",
+          "line": 5
+        }
+      ]
+    },
+    {
+      "from": "business_rule:orders-over-limit-need-review",
+      "kind": "realizes",
+      "to": "feature:place-order",
+      "confidence": "inferred",
+      "provenance": [
+        {
+          "path": "src/orders/rules.ts",
+          "line": 40
+        }
+      ]
+    },
+    {
+      "from": "component:src/orders",
+      "kind": "realizes",
+      "to": "feature:place-order",
+      "confidence": "inferred",
+      "provenance": [
+        {
+          "path": "src/orders/index.ts",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "from": "business_rule:refund-window",
+      "kind": "realizes",
+      "to": "feature:refunds",
+      "confidence": "inferred",
+      "provenance": [
+        {
+          "path": "src/orders/rules.ts",
+          "line": 60
+        }
+      ]
+    },
+    {
+      "from": "interface:websocket:provides:orders-service:/orders/stream",
+      "kind": "realizes",
+      "to": "feature:order-tracking",
+      "confidence": "inferred",
+      "provenance": [
+        {
+          "path": "src/orders/stream.ts",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "from": "feature:place-order",
+      "kind": "part_of",
+      "to": "capability:checkout",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "INTENT.md",
+          "line": 5
+        }
+      ]
+    },
+    {
+      "from": "feature:refunds",
+      "kind": "part_of",
+      "to": "capability:checkout",
+      "confidence": "confirmed",
+      "provenance": [
+        {
+          "path": "INTENT.md",
+          "line": 6
+        }
+      ]
+    },
+    {
+      "from": "feature:order-tracking",
+      "kind": "part_of",
+      "to": "capability:fulfilment",
+      "confidence": "inferred",
+      "provenance": [
+        {
+          "path": "src/orders/stream.ts",
+          "line": 1
+        }
+      ]
+    }
+  ]
+}
