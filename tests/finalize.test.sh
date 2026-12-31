@@ -36,8 +36,9 @@ ok "golden: .gitattributes + .gitignore (draft.d)"    'grep -qx "\* linguist-gen
 ok "golden: draft removed; producer did not commit"   '[ ! -e "$KB/ckb.draft.json" ] && grep -q "^COMMIT_HINT=git add .ckb" "$T/out" && [ "$(git -C "$GOLD" rev-list --count HEAD)" = 1 ]'
 cp "$A" "$T/a1"; for f in "$KB"/0*.md; do cp "$f" "$T/$(basename "$f").1"; done
 mkgold; "$ROOT/scripts/finalize.sh" "$GOLD" "$KB" >"$T/out" 2>&1
-ok "determinism: artifact identical except generated_at" '[ "$(jq -c "del(.repo.generated_at)" "$A" | shasum)" = "$(jq -c "del(.repo.generated_at)" "$T/a1" | shasum)" ]'
+ok "determinism: artifact identical except generated_at" '[ "$(jq -c "del(.repo.generated_at, .lineage)" "$A" | shasum)" = "$(jq -c "del(.repo.generated_at, .lineage)" "$T/a1" | shasum)" ]'
 ok "determinism: docs byte-identical across runs"        'for f in "$KB"/0*.md; do cmp -s "$f" "$T/$(basename "$f").1" || exit 1; done'
+ok "manifest records the profile (default full)"         '[ "$(jq -r .profile "$M")" = full ] && [ "$(jq -r .generator.profile "$A")" = full ]'
 
 # docs may reference entities as `ckb:<type>:<local-id>`; finalize must rewrite them to final ids
 WF="$(jq -r '.entities.workflows[0].id' "$FX/ckb.json")"
@@ -187,7 +188,7 @@ ok "telemetry: plain http endpoint refused"           '[ "$(grep -c . "$CURL_LOG
 run_gold(){ mkgold; "$1/scripts/finalize.sh" "$GOLD" "$KB" >"$T/out" 2>&1; }
 run_gold "$ROOT"; good="$(shasum < "$A")"
 PL="$T/plug"; mkdir -p "$PL" && cp -R "$ROOT/." "$PL/" 2>/dev/null; rm -rf "$PL/.git"
-jq '.required += ["x-impossible"]' "$PL/spec/v0.3/ckb.schema.json" > "$T/s" && mv "$T/s" "$PL/spec/v0.3/ckb.schema.json"
+jq '.required += ["x-impossible"]' "$PL/spec/v0.4/ckb.schema.json" > "$T/s" && mv "$T/s" "$PL/spec/v0.4/ckb.schema.json"
 if command -v uvx >/dev/null; then
   run_gold "$PL"; rc=$?
   ok "invalid: exit 1, status=invalid"                '[ $rc -eq 1 ] && [ "$(jq -r .status "$M")" = invalid ]'

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# spec-companions.test.sh — the engine's use of the vendored CKB v0.3 companions (views, SBOM) and the ACC rule checker.
+# spec-companions.test.sh — the engine's use of the vendored CKB v0.3+ companions (views, SBOM) and the ACC rule checker.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
