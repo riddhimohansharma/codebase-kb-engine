@@ -39,7 +39,9 @@ You (and the scouts) write the **draft**; `scripts/finalize.sh` turns it into th
     "services":          [{"id","name","service_key","runtime","ports?","environments?"}],
     "config_keys":       [{"id","name","source","is_secret"}],
     "external_services": [{"id","name","domain","vendor?","category"}],
-    "api_specs":         [{"id","name","path","format","version?"}] },
+    "api_specs":         [{"id","name","path","format","version?"}],
+    "capabilities":      [{"id","key","name","statement","source"}],
+    "features":          [{"id","key","name","statement","capability","source","status?","value?"}] },
   "relations": [{"from","to","kind"}] }
 ```
 Every entity and relation also carries `"confidence"` and `"provenance": [{"path":"<repo-relative>","line":N,"end_line?":M}]`. Paths are repo-relative, with no leading `/` and no `..`. **Never cite `.ckb/`, generated or vendored code.** Extra vendor data goes in `x-…` fields.
@@ -56,6 +58,7 @@ Every entity and relation also carries `"confidence"` and `"provenance": [{"path
 | datastores | `engine`, `instance_key`, `schema`, `table` | The physical table name follows ORM conventions (see the scout checklist). `instance_key` is the **name of the env var** holding the DSN, never the DSN |
 | config_keys | `source`, `name` | **Names only, never values.** Set `is_secret` for credentials, tokens, keys and DSNs |
 | external_services | `domain` | Third-party SaaS, such as `api.stripe.com` or `collector.newrelic.com` |
+| capabilities, features | **`key`** | Short kebab-case domain words; the cross-product join key. Scouts write `source: inferred` and never `status` or `value` (those come only from a human's `INTENT.md`). A feature's `capability` is a capability's local id |
 | api_specs | `path`, `format` | OpenAPI, proto, GraphQL SDL and AsyncAPI files. These are **authoritative** over code annotations |
 
 ## Enums (values outside these are coerced, with a warning)
@@ -86,8 +89,10 @@ Every entity and relation also carries `"confidence"` and `"provenance": [{"path
 | `configured_by` | component, service, interface, datastore | config_key |
 | `uses_external` | component, interface | external_service |
 | `specified_by` | interface | api_spec |
+| `realizes` | workflow, component, interface, business_rule | feature |
+| `part_of` | feature | capability |
 
-`provides`/`consumes` (interface → its component) and `depends_on` (dependency → the component whose directory holds its manifest) are derived by the normalizer from `module_id`, `provenance` and `manifest_path`: do not write them. Write only the other edges (`imports`, `contains`, `calls`, `reads`/`writes`, `publishes`/`subscribes`, `enforces`, `builds`, `deploys_as`, `exposes`, `configured_by`, `uses_external`, `specified_by`, and `depends_on` between two components).
+`provides`/`consumes` (interface → its component), `part_of` (from each feature's `capability`) and `depends_on` (dependency → the component whose directory holds its manifest) are derived by the normalizer from `capability`, `module_id`, `provenance` and `manifest_path`: do not write them. Write only the other edges (`imports`, `contains`, `calls`, `reads`/`writes`, `publishes`/`subscribes`, `enforces`, `builds`, `deploys_as`, `exposes`, `configured_by`, `uses_external`, `specified_by`, `realizes`, and `depends_on` between two components).
 
 ## Confidence (per claim)
 - `confirmed`: the cited line states it directly.

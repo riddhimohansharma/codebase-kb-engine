@@ -1,5 +1,6 @@
 # inventory-digest.jq — compact views over a FULL inventory.sh JSON; shared by inventory.sh --out and kbq.sh inventory.
 # Usage: jq -c --arg mode digest|scopes|slice --arg scope <name|inventory> --argjson maxscopes 7 -f inventory-digest.jq <inventory.json>
+# An inventory carrying .max_scopes (inventory.sh --max-scopes) overrides $maxscopes, so slices match the digest.
 # digest : ~1-2 KB orchestrator view (counts, languages, workspaces, tier mix, scopes). scopes: the scope list only.
 # slice  : what ONE scout needs. `inventory` = name-matched mechanical buckets; any other name = an area scope.
 # Never changes the full file: coverage.sh keeps reading the complete buckets, so `found` counts are unaffected.
@@ -15,12 +16,14 @@ def area_of($areas): . as $p
 def shallow: sort_by([(split("/") | length), .]);
 def digest:
   . as $i
+  | ((.workspaces | length) <= 1) as $small
   | {files_total, excluded_total,
      languages: (.languages | .[0:8]),
      workspaces: (.workspaces | map({tool, root, members: (.members | length)})),
      buckets: (.buckets | to_entries | map({key, value: {found: (.value | length), sniffed: (($i.sniffed[.key] // []) | length)}}) | from_entries),
      areas: {count: (.areas | length), by_tier: (.areas | group_by(.tier) | map({key: .[0].tier, value: (map(.files) | add)}) | from_entries)},
-     scopes: (make_scopes($maxscopes) | map({scope, files, tiers, paths: .paths[0:6], more_paths: ((.paths | length) - 6 | if . > 0 then . else 0 end)}))};
+     scopes: (make_scopes(.max_scopes // $maxscopes) | map({scope, files, tiers, paths: .paths[0:6], more_paths: ((.paths | length) - 6 | if . > 0 then . else 0 end),
+       model_hint: (if $small and (.tiers.source // 0) < 150 then "haiku" else "sonnet" end)}))};
 def slice($scope):
   . as $i
   | if $scope == "inventory" then
@@ -29,7 +32,7 @@ def slice($scope):
                  | map(. as $b | {key: $b, value: ((($i.buckets[$b] // []) - ($i.sniffed[$b] // [])))}) | from_entries),
        note: "name-matched files only; source files that merely read env/config belong to the area scouts"}
     else
-      (make_scopes($maxscopes) | map(select(.scope == $scope)) | first) as $sc
+      (make_scopes($i.max_scopes // $maxscopes) | map(select(.scope == $scope)) | first) as $sc
       | if $sc == null then error("unknown scope: " + $scope) else
         $i.areas as $A | $sc.areas as $mine
         | def mine: map(. as $p | select((($p | area_of($A)).area) as $x | ($mine | index($x)) != null));
@@ -43,4 +46,4 @@ def slice($scope):
            note: "path \".\" means root-level files only; config lists name-matched files in full plus a sample of env readers"}
       end
     end;
-if $mode == "digest" then digest elif $mode == "scopes" then make_scopes($maxscopes) elif $mode == "slice" then slice($scope) else error("mode must be digest|scopes|slice") end
+if $mode == "digest" then digest elif $mode == "scopes" then make_scopes(.max_scopes // $maxscopes) elif $mode == "slice" then slice($scope) else error("mode must be digest|scopes|slice") end

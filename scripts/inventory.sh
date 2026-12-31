@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
-# inventory.sh <repo_root> [--out FILE] — deterministic, read-only file inventory for /kb recon (CKB v0.2 coverage buckets).
+# inventory.sh <repo_root> [--out FILE] [--max-scopes N] — deterministic, read-only file inventory for /kb recon (CKB v0.2 coverage buckets).
 # Lists files with `git ls-files -co --exclude-standard` (plain `find` outside git), drops generated/vendored/
 # third-party/submodule/ckb paths, buckets the rest (manifests, lockfiles, routes, events, datastores, migrations,
 # iac, ci, config, api_specs) by name and by bounded content grep (text files < 1MB), detects workspaces, and
 # splits the repo into areas for parallel scouts. Prints ONE JSON object on stdout; never writes to the repo.
 # --out FILE writes the FULL JSON to FILE (must be <marked KB dir>/ckb.draft.d/.inventory.json) and prints only a small
 # digest on stdout, so the orchestrator never carries the whole inventory in context (scouts use `kbq.sh inventory`).
+# --max-scopes N packs the areas into at most N scout scopes (default 7) and records .max_scopes in the JSON.
 # Temp files live in a private mktemp dir that is removed on exit. bash 3.2+, BSD/GNU userland, jq 1.6+.
 set -euo pipefail
 export LC_ALL=C
 die(){ echo "inventory: $*" >&2; exit 2; }
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
-OUT=""; REPO=""
+OUT=""; REPO=""; MAXS=""
 while [ $# -gt 0 ]; do
-  case "$1" in --out) [ $# -ge 2 ] || die "--out needs a file"; OUT="$2"; shift ;; -*) die "unknown option: $1" ;; *) REPO="$1" ;; esac; shift
+  case "$1" in --out) [ $# -ge 2 ] || die "--out needs a file"; OUT="$2"; shift ;; --max-scopes) [ $# -ge 2 ] && [[ "$2" =~ ^[1-9][0-9]*$ ]] || die "--max-scopes needs a positive integer"; MAXS="$2"; shift ;; -*) die "unknown option: $1" ;; *) REPO="$1" ;; esac; shift
 done
-[ -n "$REPO" ] || die "usage: inventory.sh <repo_root> [--out FILE]"
+[ -n "$REPO" ] || die "usage: inventory.sh <repo_root> [--out FILE] [--max-scopes N]"
 command -v jq >/dev/null 2>&1 || die "jq is required"
 ROOT="$(cd "$REPO" 2>/dev/null && pwd -P)" || die "not a directory: $REPO"
 if [ -n "$OUT" ]; then   # plugin scripts are pre-approved by the guard, so --out must not become an arbitrary file write
@@ -309,6 +310,7 @@ jq -n --rawfile inc "$T/inc" --rawfile bk "$T/bk" --rawfile sn "$T/sniffed" --ra
                   | (if .used[$s] then ([range(2; 10000) | ($s + "-" + tostring)] as $c | first($c[] as $x | select(.used[$x] | not) | $x)) else $s end) as $u
                   | .used[$u] = true | .out += [{area: $u, path: $a.path, files: $a.files, workspace_member: $a.workspace_member, tier: ($a.path | tier)}]) | .out)
     }' > "$T/inv.json"
+if [ -n "$MAXS" ]; then jq --argjson n "$MAXS" '. + {max_scopes: $n}' "$T/inv.json" > "$T/inv.max" && mv "$T/inv.max" "$T/inv.json"; fi
 if [ -n "$OUT" ]; then
   mkdir -p "$odir" && cp "$T/inv.json" "$OUT.tmp.$$" && mv -f "$OUT.tmp.$$" "$OUT" || die "could not write $OUT"
   jq -c --arg mode digest --arg scope "" --argjson maxscopes 7 -f "$HERE/inventory-digest.jq" "$OUT"

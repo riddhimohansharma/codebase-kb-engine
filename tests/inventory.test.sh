@@ -132,6 +132,16 @@ for d in src tests docs; do for n in 1 2 3; do echo "x = $n" > "$TR/$d/f$n.py"; 
 git -C "$TR" add -A && git -C "$TR" -c user.email=t@t -c user.name=t commit -qm init
 "$ROOT/scripts/inventory.sh" "$TR" > "$T/tier.json" 2>/dev/null
 ok "tier: src=source, tests=test, docs=docs"               '[ "$(jq -r "[.areas[] | \"\(.area):\(.tier)\"] | sort | join(\",\")" "$T/tier.json")" = "docs:docs,src:source,tests:test" ]'
+# --max-scopes packs fewer scopes and is honoured by the slices; model_hint routes small scopes to haiku
+"$ROOT/scripts/inventory.sh" "$REPO" --max-scopes 2 --out "$KBQ/ckb.draft.d/.inventory.json" > "$T/d2.json" 2>/dev/null
+ok "--max-scopes 2: at most 2 scopes, recorded in the file" '[ "$(jq ".scopes | length" "$T/d2.json")" = 2 ] && [ "$(jq .max_scopes "$KBQ/ckb.draft.d/.inventory.json")" = 2 ]'
+ok "--max-scopes slices match the digest scopes"           'for sc in $(jq -r ".scopes[].scope" "$T/d2.json"); do "$ROOT/scripts/kbq.sh" inventory "$KBQ" "$sc" >/dev/null || exit 1; done; [ "$(for sc in $(jq -r ".scopes[].scope" "$T/d2.json"); do "$ROOT/scripts/kbq.sh" inventory "$KBQ" "$sc" | jq -r ".buckets.routes[]"; done | sort | uniq | wc -l | tr -d " ")" = "$(q ".buckets.routes | length")" ]'
+ok "--max-scopes rejects a non-positive value"             '! "$ROOT/scripts/inventory.sh" "$REPO" --max-scopes 0 >/dev/null 2>&1'
+ok "model_hint: several workspaces -> sonnet"              '[ "$(jq -r "[.scopes[].model_hint] | unique | join(\",\")" "$T/d2.json")" = sonnet ]'
+"$ROOT/scripts/inventory.sh" "$TR" --out "$KBQ/ckb.draft.d/.inventory.json" > "$T/d3.json" 2>/dev/null
+ok "model_hint: small single-workspace repo -> haiku"      '[ "$(jq -r "[.scopes[].model_hint] | unique | join(\",\")" "$T/d3.json")" = haiku ]'
+jq '.areas |= map(if .tier == "source" then .files = 150 else . end)' "$KBQ/ckb.draft.d/.inventory.json" > "$T/big.json"
+ok "model_hint: 150 source files -> sonnet"                '[ "$(jq -c --arg mode digest --arg scope "" --argjson maxscopes 1 -f "$ROOT/scripts/inventory-digest.jq" "$T/big.json" | jq -r ".scopes[0].model_hint")" = sonnet ]'
 echo "inventory runtime on fixture: $((t1 - t0))s (jq $(jq --version 2>&1))"
 echo "inventory tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
