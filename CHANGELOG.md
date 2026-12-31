@@ -1,6 +1,10 @@
 # Changelog
 
 ## [Unreleased]
+- Light mode: `/kb --lite` (or `CKB_PROFILE=lite`) writes `ckb.json` (CKB v0.4) and a one-page `PRODUCT.md` card: capability, feature, workflows, rules, components, cost facts, gaps and changes since the last run.
+- A human-owned `INTENT.md` (`product`, `business_unit`, capabilities, features with `status` and `value`) overrides inferred items; inferred ones are proposed in `.ckb/intent.proposed.md`.
+- Model routing: lite scouts use Haiku for small repos (under 150 source files, at most one workspace), otherwise Sonnet. `inventory.sh --max-scopes N`.
+- `tools/bench.sh --profile lite|full` records the profile; `--compare-profiles LITE FULL` gates lite cost (0.2x full), wall time (0.5x) and route recall (full - 0.05). These are targets; no savings have been measured yet. `--compare` now compares rows of the same profile.
 
 ## [0.14.0] — 2026-10-15
 - Vendors CKB v0.3 and its normative companions (`views.jq`, `resolve.jq`, `cyclonedx.jq`, `migrate-from-0.2.jq`) and the Agent Context Contract v0.1 (`spec/agent-context/v0.1/`); `tools/sync-spec.sh --check` covers them.

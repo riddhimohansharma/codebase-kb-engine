@@ -103,6 +103,44 @@ Open `.ckb/README.md` on GitHub to browse the KB. Run `/kb` again at any time: i
 | `unverified` | Schema check skipped (`uv` not installed) | Install uv and re-run |
 | `invalid` | The candidate failed validation after 2 repair attempts. It is saved as `ckb.json.rejected`, and a previous good `ckb.json` is kept | See `manifest.json` → `validation.messages`, and report it if it recurs |
 
+### `/kb --lite`: one-page product card
+
+`/kb --lite` (or `CKB_PROFILE=lite`) writes a one-page product card instead of the eight documents. It is for a product or tech leader deciding what to keep, improve or cut. It runs behind the same gate and writes only to `.ckb/`.
+
+- **`ckb.json` (CKB v0.4)** and `manifest.json`, so lite repos join the same graph.
+- **`PRODUCT.md`**, one page rendered by script from `ckb.json`: capability → feature → workflows, business rules, tech components, measured cost facts (components, interfaces, datastores, dependencies, rules, workflows, 90-day churn and authors, last change, has tests), gaps, and changes since the last run. Cost facts are measurements, not a score or money.
+
+**`INTENT.md`** (repo root or `docs/INTENT.md`) is yours: the engine reads it and never writes it. It overrides inferred capabilities and features with the same key.
+
+```markdown
+---
+product: checkout
+business_unit: payments
+---
+## payments: Take payments
+- [card-checkout] A buyer can pay by card | status: keep | value: main revenue path
+```
+
+The format is a `product` / `business_unit` header, one `## capability-key: Name` per capability, and one `- [feature-key] statement | status: keep|improve|cut | value: …` line per feature. `status` and `value` come only from this file and are never invented. What the engine infers goes to the git-ignored `.ckb/intent.proposed.md`; copy what you agree with into `INTENT.md`. Keys join across products, so reuse them.
+
+**Model routing:** one or two light scouts, on Haiku when a repo has fewer than 150 source files and at most one workspace, otherwise Sonnet. A full KB counts as fresh for lite, not the other way round.
+
+**Portfolio map:** [codebase-kb-graph](https://github.com/riddhimohansharma/codebase-kb-graph) is where product cards from many repos are connected per product and business unit (relations, impact, scope, shared capabilities, and ROI only where value and cost are both declared).
+
+**Targets, not measured results:** `tools/bench.sh --compare-profiles` gates lite at no more than 0.2× the cost and 0.5× the wall time of a full run, with route recall within 0.05. No savings are claimed until a benchmark reports them.
+
+**Steps:** the gate, freshness check and inventory are the same as `/kb`. With a previous `ckb.json`, only scopes changed since its commit are re-scanned and the rest carried forward. Then the inventory scout, one or two light scouts, a 5-claim audit and finalize. No document writers run. Gaps listed on the card: a feature with no workflow, rule or component; a component or rule that realizes no feature; a feature with no tests; a capability with no feature.
+
+**Benchmarking** (maintainer; runs without `--compare*` or `--dry-run` cost money):
+
+```bash
+tools/bench.sh --profile lite --out <dir-lite>       # rows carry "profile": "lite"
+tools/bench.sh --profile full --out <dir-full>
+tools/bench.sh --compare-profiles <dir-lite>/results.jsonl <dir-full>/results.jsonl   # offline; exit 1 on a miss
+```
+
+The gate is per repo and fails on a missing or incomplete lite run or a missing number. Override with `BENCH_LITE_COST_RATIO` (0.2), `BENCH_LITE_WALL_RATIO` (0.5) and `BENCH_RECALL_DROP` (0.05).
+
 ### `/kb <repo-url> [branch] [focus]`: analyse a remote repo
 
 See [§8](#8-analysing-a-remote-repo-url-mode).
@@ -325,6 +363,7 @@ A blocked action returns a message starting `BLOCKED by codebase-kb-engine read-
 |---|---|---|
 | `KB_DIR` | URL mode only | Output directory. It must be outside any git work tree and outside the clone sandbox. It is ignored in local mode, which always uses `.ckb/` |
 | `CKB_CLONE_BASE` | URL mode | Sandbox for clones (default `$TMPDIR/ckb-clones`) |
+| `CKB_PROFILE=lite` | `/kb` | Same as `/kb --lite` |
 | `CKB_ENFORCE=always` | Gate | Arm for the whole session (the local wrappers set this) |
 | `CKB_METRICS=off` | Metrics | Disable local run metrics and reports |
 | `CKB_TELEMETRY=off` / `DO_NOT_TRACK=1` | Telemetry | Disable the anonymous report |

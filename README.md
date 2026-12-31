@@ -49,6 +49,7 @@ A long run that is interrupted **resumes where it stopped** when you run `/kb` a
 ```text
 /kb                                   # analyse the repo you're in
 /kb billing                           # same, weighted toward a subsystem
+/kb --lite                            # one-page product card instead of the 8 docs
 /kb https://github.com/org/repo       # analyse a remote repo (default branch detected, not assumed)
 /kb git@github.com:org/repo.git dev   # a specific branch
 /kb-validate                          # check the generated ckb.json against the spec
@@ -79,6 +80,32 @@ git add ckb && git commit -m "docs(ckb): knowledge base for <sha>"    # you (or 
 - **URL mode** (`/kb <url>`) analyses a repo you're not working in. Output goes to `$KB_DIR`, or `<name>-ckb/` next to your current work tree, using the same layout. It is never committed, because the clone is deleted.
 - An existing, non-empty `.ckb/` without the `.ckb-output` marker is never overwritten, and a symlinked `ckb` is refused.
 
+
+## Light mode: a one-page product card
+
+`/kb --lite` (or `CKB_PROFILE=lite`) writes a one-page product card instead of the eight documents. It is for a product or tech leader deciding what to keep, improve or cut. It runs behind the same gate and writes only to `.ckb/`.
+
+- **`ckb.json` (CKB v0.4)** and `manifest.json`, so lite repos join the same graph.
+- **`PRODUCT.md`**, one page rendered by script from `ckb.json`: capability → feature → workflows, business rules, tech components, measured cost facts (components, interfaces, datastores, dependencies, rules, workflows, 90-day churn and authors, last change, has tests), gaps, and changes since the last run. Cost facts are measurements, not a score or money.
+
+**`INTENT.md`** (repo root or `docs/INTENT.md`) is yours: the engine reads it and never writes it. It overrides inferred capabilities and features with the same key.
+
+```markdown
+---
+product: checkout
+business_unit: payments
+---
+## payments: Take payments
+- [card-checkout] A buyer can pay by card | status: keep | value: main revenue path
+```
+
+The format is a `product` / `business_unit` header, one `## capability-key: Name` per capability, and one `- [feature-key] statement | status: keep|improve|cut | value: …` line per feature. `status` and `value` come only from this file and are never invented. What the engine infers goes to the git-ignored `.ckb/intent.proposed.md`; copy what you agree with into `INTENT.md`. Keys join across products, so reuse them.
+
+**Model routing:** one or two light scouts, on Haiku when a repo has fewer than 150 source files and at most one workspace, otherwise Sonnet. A full KB counts as fresh for lite, not the other way round.
+
+**Portfolio map:** [codebase-kb-graph](https://github.com/riddhimohansharma/codebase-kb-graph) is where product cards from many repos are connected per product and business unit (relations, impact, scope, shared capabilities, and ROI only where value and cost are both declared).
+
+**Targets, not measured results:** `tools/bench.sh --compare-profiles` gates lite at no more than 0.2× the cost and 0.5× the wall time of a full run, with route recall within 0.05. No savings are claimed until a benchmark reports them.
 
 ## Agent context: a CLAUDE.md proposal in seconds
 
