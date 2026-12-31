@@ -2,12 +2,12 @@
 # checkpoint.sh — resumable /kb runs. State is DERIVED FROM DISK (fragments, docs, inventory), never trusted from memory,
 # so a crash, timeout, closed terminal or compacted context loses nothing: run `status` and continue from PENDING.
 # Usage:
-#   checkpoint.sh begin  <kb_dir> <repo_root> [--force] [--focus TEXT]   -> RESUME=yes|fresh  KEY=<sha>  (+ REASON=... on fresh)
+#   checkpoint.sh begin  <kb_dir> <repo_root> [--force] [--focus TEXT] [--profile lite|full]   -> RESUME=yes|fresh  KEY=<sha>  (+ REASON=... on fresh)
 #   checkpoint.sh status <kb_dir>                                       -> one JSON line, then PENDING=<comma list>
 #   checkpoint.sh mark   <kb_dir> audit <supported>/<total>             -> records the claim-audit result
 #   checkpoint.sh mark   <kb_dir> finalize                               -> counts one finalize attempt
 # (bash 3.2 compares times to the second, so "newer or same second as the start marker" counts as this run's work.)
-# Run key = HEAD commit + hash of uncommitted source changes (outside .ckb, CLAUDE.md, AGENTS.md) + plugin version + focus.
+# Run key = HEAD commit + hash of uncommitted source changes (outside .ckb, CLAUDE.md, AGENTS.md) + plugin version + focus + profile (lite|full; default env CKB_PROFILE or full).
 # Any difference => resume is refused and the stale draft is cleared (fragments from different source states never mix).
 # Writes ONLY <marked KB dir>/ckb.draft.d/.checkpoint.json and .checkpoint-begin (and clears ckb.draft.d on a fresh start).
 # Plugin scripts are pre-approved by the guard, so every path is checked: marked dir, no symlinks, fixed file names.
@@ -26,13 +26,14 @@ atomic(){ cat > "$cp.tmp.$$" && mv -f "$cp.tmp.$$" "$cp"; }   # stdin -> checkpo
 case "$verb" in
   begin)
     repo="${3:-}"; [ -d "$repo" ] || die "usage: checkpoint.sh begin <kb_dir> <repo_root> [--force] [--focus TEXT]"; shift 3
-    force=0; focus=""
-    while [ $# -gt 0 ]; do case "$1" in --force) force=1 ;; --focus) focus="${2:-}"; shift ;; *) die "unknown option: $1" ;; esac; shift; done
+    force=0; focus=""; profile="${CKB_PROFILE:-full}"
+    while [ $# -gt 0 ]; do case "$1" in --force) force=1 ;; --focus) focus="${2:-}"; shift ;; --profile) profile="${2:-}"; shift ;; *) die "unknown option: $1" ;; esac; shift; done
     head="$(git -C "$repo" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" || die "no commit in $repo"
     EX=(':(exclude).ckb' ':(exclude)CLAUDE.md' ':(exclude)AGENTS.md')
     dirty="$( { git -C "$repo" status --porcelain -- . "${EX[@]}" 2>/dev/null; git -C "$repo" diff HEAD -- . "${EX[@]}" 2>/dev/null; } | sha)"
     ver="$(jq -r .version "$ROOT/.claude-plugin/plugin.json" 2>/dev/null)"
-    key="$(printf '%s\n%s\n%s\n%s\n' "$head" "$dirty" "$ver" "$focus" | sha)"
+    case "$profile" in lite|full) ;; *) die "--profile must be lite or full" ;; esac
+    key="$(printf '%s\n%s\n%s\n%s\n%s\n' "$head" "$dirty" "$ver" "$focus" "$profile" | sha)"
     reason=""
     if [ "$force" = 1 ]; then reason="forced"
     elif [ ! -f "$cp" ]; then reason="no-checkpoint"
@@ -40,7 +41,7 @@ case "$verb" in
     if [ -n "$reason" ]; then
       rm -rf "$dd"; mkdir -p "$dd" || die "could not create $dd"
       : > "$begin"
-      jq -nc --arg key "$key" --arg head "$head" --arg ver "$ver" '{key:$key, head:$head, plugin_version:$ver, audit:null, finalize_attempts:0}' | atomic
+      jq -nc --arg key "$key" --arg head "$head" --arg ver "$ver" --arg profile "$profile" '{key:$key, head:$head, plugin_version:$ver, profile:$profile, audit:null, finalize_attempts:0}' | atomic
       echo "RESUME=fresh REASON=$reason KEY=$key"
     else
       [ -f "$begin" ] || : > "$begin"

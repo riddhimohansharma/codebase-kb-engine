@@ -78,5 +78,16 @@ ok "kb.md runs begin and status, and says never restart"       'grep -q "checkpo
 ok "kb.md documents --fresh"                                   'grep -q -- "--fresh" "$ROOT/commands/kb.md"'
 ok "the guard pre-approves checkpoint.sh by plugin path"       'grep -q "|checkpoint.sh" "$ROOT/hooks/guard.sh"'
 
+# profiles: the profile is part of the resume key; freshness lets a full KB serve a lite request, never the reverse
+ok "a different profile invalidates the resume key"            '"$C" begin "$KB" "$R" --focus billing >/dev/null; "$C" begin "$KB" "$R" --focus billing --profile lite | grep -q "^RESUME=fresh REASON=source-or-plugin-or-focus-changed"'
+ok "the same profile resumes and is recorded"                   '"$C" begin "$KB" "$R" --focus billing --profile lite | grep -q "^RESUME=yes" && [ "$(jq -r .profile "$DD/.checkpoint.json")" = lite ]'
+ok "an unknown profile is refused"                              '! "$C" begin "$KB" "$R" --profile huge 2>/dev/null'
+FR="$ROOT/scripts/freshness.sh"; FK="$(mktemp -d)"; git -C "$R" rev-parse HEAD > /dev/null
+jq -n --arg s "$(git -C "$R" rev-parse HEAD)" '{repo:{commit_sha:$s}, generator:{version:"x"}}' > "$FK/ckb.json"
+fresh_prof(){ jq -n --arg p "$1" '{status:"complete", profile:$p}' > "$FK/manifest.json"; o="$("$FR" --profile "$2" "$R" "$FK")"; printf "%s" "$o" | grep -q "^FRESHNESS=$3"; }
+ok "freshness: a full KB is fresh for a lite request"           'fresh_prof full lite fresh || [ -n "$(git -C "$R" status --porcelain)" ]'
+ok "freshness: a lite KB is stale for a full request"           'fresh_prof lite full stale'
+ok "freshness: a lite KB is fresh for a lite request"           'fresh_prof lite lite fresh || [ -n "$(git -C "$R" status --porcelain)" ]'
+rm -rf "$FK"
 echo "checkpoint tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

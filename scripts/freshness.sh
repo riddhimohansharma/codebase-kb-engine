@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # freshness.sh — CKB freshness rule: fresh at Y  <=>  `git diff --quiet <commit_sha> Y -- . ':(exclude).ckb' ':(exclude)CLAUDE.md' ':(exclude)AGENTS.md'`
-# Usage: freshness.sh <repo_root> [<kb_dir>] [<Y=HEAD>]
+# Usage: freshness.sh [--profile lite|full] <repo_root> [<kb_dir>] [<Y=HEAD>]   a full KB is fresh for a lite request; a lite KB is never fresh for a full one
 #        freshness.sh --shallow <clone_dir>   URL mode: the clone is depth 1, so there is no history to walk. The committed
 #          <clone_dir>/.ckb records the commit it ANALYSED; committing the KB made a newer commit, so HEAD never equals it.
 #          Instead: with the analysed commit present (clone.sh fetch-commit), compare TREES outside .ckb — no ancestry needed,
@@ -9,6 +9,10 @@
 # Exit: 0 fresh · 1 stale · 3 unknown · 4 no artifact · 2 usage
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+want="${CKB_PROFILE:-full}"; [ "${1:-}" = --profile ] && { want="${2:-}"; shift 2; }
+case "$want" in lite|full) ;; *) echo "usage: --profile lite|full" >&2; exit 2 ;; esac
+# profile guard: the KB's recorded profile (manifest.profile; absent = full, pre-0.4 KBs were full) must cover the request
+prof_ok(){ local have; have="$(jq -r '.profile // "full"' "$1" 2>/dev/null || echo full)"; [ "$want" = lite ] || [ "$have" = full ]; }
 if [ "${1:-}" = --shallow ]; then
   repo="${2:-}"; [ -d "$repo/.git" ] || { echo "usage: freshness.sh --shallow <clone_dir>" >&2; exit 2; }
   art="$repo/.ckb/ckb.json"
@@ -21,6 +25,7 @@ if [ "${1:-}" = --shallow ]; then
   at="$(git -C "$repo" rev-parse --verify -q "HEAD^{commit}")" || { echo "FRESHNESS=unknown REASON=no-head"; exit 3; }
   mst="$(jq -r '.status // "missing"' "$repo/.ckb/manifest.json" 2>/dev/null || echo missing)"
   [ "$mst" = complete ] || { echo "FRESHNESS=unknown ANALYSED=${sha:-none} AT=$at REASON=committed-kb-status-$mst"; exit 3; }
+  prof_ok "$repo/.ckb/manifest.json" || { echo "FRESHNESS=stale ANALYSED=${sha:-none} AT=$at REASON=profile-lite-kb-for-full-request"; exit 1; }
   printf '%s' "$sha" | grep -qE '^[0-9a-f]{40}$' || { echo "FRESHNESS=unknown AT=$at REASON=artifact-has-no-commit_sha"; exit 3; }
   if ! git -C "$repo" cat-file -e "$sha^{commit}" 2>/dev/null; then
     echo "FRESHNESS=unknown ANALYSED=$sha AT=$at REASON=need-commit(run: clone.sh fetch-commit <job_dir> $sha)"; exit 3
@@ -41,6 +46,7 @@ at="$(git -C "$repo" rev-parse --verify -q "$y^{commit}")" || { echo "FRESHNESS=
 # producer-side guards (the spec rule compares commits; these make /kb's skip decision safe)
 mst="$(jq -r '.status // "missing"' "$kb/manifest.json" 2>/dev/null || echo missing)"
 [ "$mst" = complete ] || { echo "FRESHNESS=unknown ANALYSED=${sha:-none} AT=$at REASON=last-run-status-$mst"; exit 3; }
+prof_ok "$kb/manifest.json" || { echo "FRESHNESS=stale ANALYSED=${sha:-none} AT=$at REASON=profile-lite-kb-for-full-request"; exit 1; }
 if [ "$y" = HEAD ] && [ -n "$(git -C "$repo" status --porcelain -- . ':(exclude).ckb' ':(exclude)CLAUDE.md' ':(exclude)AGENTS.md' ':(exclude,glob)**/.DS_Store' ':(exclude,glob)**/Thumbs.db' ':(exclude,glob)**/desktop.ini' 2>/dev/null | head -1)" ]; then
   echo "FRESHNESS=stale ANALYSED=${sha:-none} AT=$at REASON=dirty-worktree(uncommitted-source-changes)"; exit 1
 fi
