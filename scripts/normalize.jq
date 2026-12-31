@@ -1,10 +1,12 @@
-# normalize.jq — turn a model-written CKB draft into a deterministic CKB v0.3 artifact.
-# Run with: jq -L <plugin>/spec/v0.3 -f normalize.jq   (IDs come from the spec's own derive.jq — single source of truth)
+# normalize.jq — turn a model-written CKB draft into a deterministic CKB v0.4 artifact.
+# Run with: jq -L <plugin>/spec/v0.4 -f normalize.jq
+# Optional named args (v0.4): $intent {portfolio,capabilities,features} (intent wins over inferred by key), $prior (previous artifact, for lineage), $profile (lite|full)   (IDs come from the spec's own derive.jq — single source of truth)
 # Input: {entities:{...}, relations:[...], repo_profile?} where entity `id`s are local reference keys.
 # Args:  $repo, $generator (objects); $roots (array of absolute repo-root spellings); $lines (object path -> line count,
 #        for every cited file that exists in the repo outside .ckb/).
 # Output: {artifact, idmap, warnings}
 include "derive";
+include "lineage";
 
 # ---------- helpers ----------
 def slug: ascii_downcase | gsub("[^a-z0-9]+"; "-") | gsub("^-+|-+$"; "") | if . == "" then null else . end;
@@ -403,7 +405,7 @@ def merge_group: (sort_by(.confidence | rank) | .[0]) as $best
              tags: ((.tags // []) | strs | map(slug) | map(select(. != null)) | unique)} | with_entries(select(.value != null and .value != [])))} else {} end)
      else {} end)) as $profile0
 | (if ($profile0 | length) > 0 then ({languages: [], frameworks: [], build_tools: [], owners: []} + $profile0) else {} end) as $profile
-| {artifact: ({ckb_version: "0.3", repo: ($repo + {key: ($repo | ckb_repo_key)}), generator: $generator}
+| {artifact: ({ckb_version: "0.4", repo: ($repo + {key: ($repo | ckb_repo_key)}), generator: $generator}
               + (if ($profile | length) > 0 then {repo_profile: $profile} else {} end)
               + {confidence_summary: $summary, entities: $entities}
               + (if ($relations | length) > 0 then {relations: $relations} else {} end)),
@@ -411,7 +413,7 @@ def merge_group: (sort_by(.confidence | rank) | .[0]) as $best
    warnings: ($derive_warnings + $cmd_warnings + [ $colls[] as $c | ($draft.entities[$c] // [])[] | select(type == "object") | select(downgraded) | "downgraded to unknown (no verifiable provenance): \($c)/\(.id // .name)" ]
               + [ ($draft.relations // [])[] | select(type == "object") | select(downgraded) | "downgraded to unknown (no verifiable provenance): relation \(.from) -> \(.to)" ]
               + [ ($draft.relations // [])[] | select(type != "object" or ((.from and .to and .kind) | not)) | "dropped malformed relation" ]
-              + [ ($draft.relations // [])[] | select(type == "object" and .kind and (.kind | enum_ok(E_REL; A_REL) | not)) | "dropped relation with unknown kind '\(.kind)': \(.from) -> \(.to)" ]
+              + [ ($draft.relations // [])[] | select(type == "object" and .kind and (.kind | enum_ok(E_REL; A_REL) | not) and ((.kind | tostring) | IN("realizes","part_of") | not)) | "dropped relation with unknown kind '\(.kind)': \(.from) -> \(.to)" ]
               + [ ($draft.relations // [])[] | select(type == "object" and .from and .to) | select(((.from|tostring|remap_all) == []) or ((.to|tostring|remap_all) == [])) | "dropped relation with unresolved endpoint: \(.from) -> \(.to)" ]
               + [ ($draft.relations // [])[] | select(type == "object" and .from and .to and .kind and (.kind | enum_ok(E_REL; A_REL)))
                   | (.kind | coerce(E_REL; A_REL; "depends_on")) as $k | ((.from|tostring|remap_all) + (.to|tostring|remap_all)) as $ft
@@ -432,3 +434,58 @@ def merge_group: (sort_by(.confidence | rank) | .[0]) as $best
                   | . as $t | select($t[1] != null and ($t[1] | enum_ok($t[2]; $t[3]) | not)) | "unrecognised \($c) \($t[0]) '\($t[1])' coerced to default" ]
               + [ ($entities.dependencies // [])[] | select(.purl | startswith("pkg:generic/")) | "dependency without a known ecosystem (pkg:generic): \(.name) at \(.manifest_path)" ]
               | unique)}
+# ---------- v0.4 product chain: capabilities <- features <- realizes; intent over inferred; cost; portfolio; lineage ----------
+| ($ARGS.named.intent // {} | if type == "object" then . else {} end) as $int
+| ($ARGS.named.prior // null) as $prior
+| ($ARGS.named.profile // "full") as $prof
+| def v4key: (.key // .name // "") | tostring | slug;
+  def v4prov: [(.provenance // [])[]? | select(type == "object" and (.path | type) == "string")
+               | .path |= (rel_path) | select($lines[.path] != null) | {path, line: ((.line // 1) | tonumber? // 1 | floor | if . < 1 then 1 else . end)}];
+  def v4prov_intent: ([(.provenance // [])[]? | select(type == "object" and (.path | type) == "string") | {path, line: ((.line // 1) | tonumber? // 1 | floor | if . < 1 then 1 else . end)}]
+                      | if length == 0 then [{path: "INTENT.md", line: 1}] else . end);
+  def v4base($src): (v4key) as $k | select($k != null)
+    | {key: $k, name: ((.name // $k) | tostring)} + (if (.statement | type) == "string" and .statement != "" then {statement} else {} end)
+      + (if $src == "intent" then {source: "intent", confidence: "confirmed", provenance: v4prov_intent}
+         else {source: "inferred", confidence: "inferred", provenance: v4prov} end);
+  def v4cap: if type == "string" and . != "" then (if startswith("capability:") then . else "capability:" + (slug // "x") end) else null end;
+  def v4merge($inf; $intent): ($inf | map({key: .key, value: .}) | from_entries) as $a | ($intent | map({key: .key, value: .}) | from_entries) as $b
+    | [($a + $b) | keys[] as $k | if $b[$k] then (($a[$k] // {}) + $b[$k]) else $a[$k] end];
+  .
+| ([($draft.entities.capabilities // [])[]? | select(type == "object") | v4base("inferred") | select(.provenance != [])]) as $icap
+| ([($int.capabilities // [])[]? | select(type == "object") | v4base("intent")]) as $ucap
+| (v4merge($icap; $ucap) | map(.id = ckb_derive_id("capabilities")) | sort_by(.id)) as $caps
+| ([$caps[].id]) as $capids
+| ([($draft.entities.features // [])[]? | select(type == "object") | (.capability | v4cap) as $c | v4base("inferred") | select(.provenance != []) | . + {capability: $c}]) as $ifeat
+| ([($int.features // [])[]? | select(type == "object") | (.capability | v4cap) as $c | . as $o | v4base("intent") | . + {capability: $c}
+    + ($o | with_entries(select(.key == "status" or .key == "value")) | with_entries(select(.value != null)))]) as $ufeat
+| (v4merge($ifeat; $ufeat) | map(select(.capability as $c | $c != null and ($capids | index($c)))) | map(.id = ckb_derive_id("features")) | sort_by(.id)) as $feats
+| ([$feats[].id]) as $fids
+| ([.artifact.entities[]?[]?.id] | map({key: ., value: true}) | from_entries) as $have
+| ([($draft.relations // [])[]? | select(type == "object" and (.kind | tostring) == "realizes")
+    | ((.from | tostring) as $f | if $have[$f] then $f else ($f | remap) end) as $from
+    | ((.to | tostring) as $t | if ($t | startswith("feature:")) then $t else "feature:" + ($t | slug // "x") end) as $to
+    | select($from != null and ($fids | index($to)) and (($from | ckb_prefix) | IN("component","interface","workflow","business_rule")))
+    | {from: $from, kind: "realizes", to: $to, confidence: ((.confidence // "inferred") | if IN("confirmed","inferred","unknown") then . else "inferred" end)}
+      + (v4prov as $p | if $p != [] then {provenance: $p} else {} end)]
+   | unique_by([.from, .to])) as $realizes
+| ([$feats[] | {from: .id, kind: "part_of", to: .capability, confidence: .confidence, provenance: .provenance}]) as $partof
+| ((.artifact.relations // []) as $rels | ([.artifact.entities.dependencies[]?.id] | map({key: ., value: true}) | from_entries) as $deps
+   | [$feats[] | .id as $fid | [$realizes[] | select(.to == $fid) | .from] as $src
+      | [$src[] | select(ckb_prefix == "component")] as $cs
+      | [$rels[] | select(.from as $x | $cs | index($x)) | .to] as $reach
+      | {key: $fid, value: {components: ($cs | length), interfaces: ([$src[] | select(ckb_prefix == "interface")] | length),
+          datastores: ([$reach[] | select(ckb_prefix == "datastore")] | unique | length), dependencies: ([$reach[] | select($deps[.])] | unique | length),
+          rules: ([$src[] | select(ckb_prefix == "business_rule")] | length), workflows: ([$src[] | select(ckb_prefix == "workflow")] | length)}}] | from_entries) as $cost
+| ($feats | map(.cost = $cost[.id])) as $feats
+| .artifact.generator.profile = $prof
+| (if ($int.portfolio | type) == "object" and (($int.portfolio.product // "") | tostring) != "" then
+     .artifact.portfolio = ($int.portfolio | {product: (.product | tostring | slug)} + (if .product_name then {product_name: (.product_name | tostring)} else {} end) + (if .business_unit then {business_unit: (.business_unit | tostring | slug)} else {} end))
+   else . end)
+| (if ($caps | length) > 0 then .artifact.entities.capabilities = $caps else . end)
+| (if ($feats | length) > 0 then .artifact.entities.features = $feats else . end)
+| (($realizes + $partof) as $new | if ($new | length) > 0 then .artifact.relations = ((.artifact.relations // []) + $new | sort_by([.from, .kind, .to])) else . end)
+| ([.artifact.entities[][], (.artifact.relations // [])[]]) as $cl
+| (.artifact.confidence_summary |= (. + {confirmed: ([$cl[] | select(.confidence == "confirmed")] | length), inferred: ([$cl[] | select(.confidence == "inferred")] | length), unknown: ([$cl[] | select(.confidence == "unknown")] | length)}
+    | .overall = (if (.confirmed + .inferred + .unknown) == 0 then "unknown" elif .inferred == 0 and .unknown == 0 then "confirmed" elif .unknown > (.confirmed + .inferred) then "unknown" else "inferred" end)))
+| .warnings += [ ($draft.entities.features // [])[]? | select(type == "object") | (.capability | v4cap) as $c | select($c == null or (($capids | index($c)) | not)) | "dropped feature without an existing capability: \(.key // .name)" ]
+| (if ($prior | type) == "object" then .artifact |= ckb_apply_lineage($prior) else . end)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # finalize.sh — build ckb.json + manifest.json from the model-written draft, then validate.
-# Usage: finalize.sh <repo_root> <kb_dir> [--mode local|url] [--url URL] [--branch BRANCH] [--started-at ISO] [--audit S/T]
+# Usage: finalize.sh <repo_root> <kb_dir> [--profile lite|full (env CKB_PROFILE; lite skips the 8-doc lint/parity)] [--mode local|url] [--url URL] [--branch BRANCH] [--started-at ISO] [--audit S/T]
 #        [--inventory FILE] [--attempt N] [--scouts N] [--writers N] [--retries N]
 # --inventory reuses the orchestrator's full inventory (the repo is read-only for the run) instead of walking the tree again.
 # --attempt/--scouts/--writers/--retries are recorded in manifest.perf and the LOCAL run record only (never sent upstream).
@@ -16,16 +16,18 @@ now_ms(){ perl -MTime::HiRes=time -e 'printf "%d", time*1000' 2>/dev/null || ech
 PH_T0="$(now_ms)"; PH_START="$PH_T0"; PHASES=""
 phase(){ local t; t="$(now_ms)"; PHASES="$PHASES$1=$((t - PH_T0)) "; PH_T0="$t"; }
 repo="${1:-}"; kb="${2:-}"; shift 2 2>/dev/null || die 2 "usage: finalize.sh <repo_root> <kb_dir> [opts]"
-mode=local; url=""; branch=""; started=""; audit=""; inv_in=""; attempt=1; n_scouts=""; n_writers=""; n_retries=""
+profile="${CKB_PROFILE:-full}"; mode=local; url=""; branch=""; started=""; audit=""; inv_in=""; attempt=1; n_scouts=""; n_writers=""; n_retries=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --mode) mode="$2"; shift ;; --url) url="$2"; shift ;; --branch) branch="$2"; shift ;; --started-at) started="$2"; shift ;;
+    --profile) profile="$2"; shift ;;
     --audit) audit="$2"; shift ;;   # "<supported>/<total>" from the claim audit
     --inventory) inv_in="$2"; shift ;; --attempt) attempt="$2"; shift ;;
     --scouts) n_scouts="$2"; shift ;; --writers) n_writers="$2"; shift ;; --retries) n_retries="$2"; shift ;;
     *) die 2 "unknown option: $1" ;;
   esac; shift
 done
+case "$profile" in lite|full) ;; *) die 2 "--profile must be lite or full" ;; esac
 [ -d "$repo" ] || die 2 "repo_root not a dir: $repo"
 prev_manifest="$(mktemp)"; [ -f "$kb/manifest.json" ] && jq -e '.feedback' "$kb/manifest.json" >/dev/null 2>&1 && cp "$kb/manifest.json" "$prev_manifest" || echo '{}' > "$prev_manifest"
 [ -f "$kb/.ckb-output" ] || die 2 "REFUSED: '$kb' is not a CKB output dir (no .ckb-output marker; run resolve-kb.sh first)"
@@ -99,8 +101,12 @@ jq -r --argjson roots "$roots" '[.. | objects | select(has("path") and has("line
 grep -Fxf "$tmpd/files" "$tmpd/cited" | while IFS= read -r f; do [ -f "$repo/$f" ] && printf '%s\t%s\n' "$f" "$(wc -l < "$repo/$f" | tr -d ' ')"; done \
   | jq -Rn '[inputs | split("\t") | {key: .[0], value: (.[1] | tonumber)}] | from_entries' > "$tmpd/lines.json"
 
+# v0.4: intent (scripts/intent.sh, optional) wins over inferred by key; the prior ckb.json feeds lineage (read before overwrite)
+intent='{}'; if [ -x "$ROOT/scripts/intent.sh" ]; then intent="$("$ROOT/scripts/intent.sh" "$repo" 2>/dev/null)"; printf '%s' "$intent" | jq -e 'type == "object"' >/dev/null 2>&1 || intent='{}'; fi
+prior='null'; [ -f "$kb/ckb.json" ] && jq -e 'type == "object"' "$kb/ckb.json" >/dev/null 2>&1 && prior="$(jq -c . "$kb/ckb.json")"
 out="$(jq -c --argjson repo "$repo_obj" --argjson generator "$gen_obj" --argjson roots "$roots" --argjson lines "$(cat "$tmpd/lines.json")" \
-        -L "$ROOT/spec/v0.3" -f "$ROOT/scripts/normalize.jq" "$draft")" \
+        --argjson intent "$intent" --argjson prior "$prior" --arg profile "$profile" \
+        -L "$ROOT/spec/v0.4" -f "$ROOT/scripts/normalize.jq" "$draft")" \
   || die 1 "normalize failed on draft (jq error above)"
 [ -n "$extra_warn" ] && out="$(printf '%s' "$out" | jq -c --arg w "$extra_warn" '.warnings += [$w]')"
 # Write the candidate first; it replaces ckb.json only if it passes validation.
@@ -170,7 +176,16 @@ if [ -s "$tmpd/secrets" ]; then
 fi
 phase redact
 
-if [ "$status" != invalid ]; then
+# both profiles: per-feature git cost facts and PRODUCT.md, when those producers exist
+# failures are never hidden: stderr is kept as a manifest warning; a missing PRODUCT.md makes a lite run incomplete
+prod_warn=()
+if [ "$status" != invalid ] && [ -x "$ROOT/scripts/cost.sh" ] && [ -x "$ROOT/scripts/product.sh" ]; then
+  if ! err="$("$ROOT/scripts/cost.sh" "$repo" "$kb" 2>&1 >/dev/null)"; then prod_warn+=("cost.sh failed: $(printf '%s' "$err" | tail -3 | tr '\n' ' ')"); fi
+  if ! err="$("$ROOT/scripts/product.sh" "$kb" 2>&1 >/dev/null)"; then prod_warn+=("product.sh failed: $(printf '%s' "$err" | tail -3 | tr '\n' ' ')")
+    [ "$profile" = lite ] && status=incomplete; fi
+fi
+docs_lint='{}'
+if [ "$status" != invalid ] && [ "$profile" = full ]; then
   docs_lint="$("$ROOT/scripts/lint-docs.sh" "$kb" --parity "$kb/ckb.json" 2>/dev/null)"; lrc=$?
   printf '%s' "$docs_lint" | jq -e . >/dev/null 2>&1 || docs_lint='{"lint":["lint-docs produced no JSON"]}'
   [ $lrc -ne 0 ] && [ "$status" != invalid ] && status=incomplete
@@ -178,7 +193,8 @@ fi
 [ -n "$cov_uncited_manifests" ] && [ "$status" != invalid ] && status=incomplete   # dependency map must be complete
 phase lint
 
-outputs="$(cd "$kb" && for f in $DOCS 08-reference.md ckb.json; do
+want_docs="$DOCS 08-reference.md"; [ "$profile" = lite ] && want_docs=""
+outputs="$(cd "$kb" && for f in $want_docs ckb.json; do
   if [ -f "$f" ]; then printf '%s\t%s\t%s\n' "$f" "$(shasum -a 256 "$f" | cut -d' ' -f1)" "$(wc -c < "$f" | tr -d ' ')"; else printf '%s\tMISSING\t0\n' "$f"; fi; done)"
 missing="$(printf '%s\n' "$outputs" | awk -F'\t' '$2=="MISSING"{print $1}')"
 [ -n "$missing" ] && [ "$status" != invalid ] && status=incomplete
@@ -191,8 +207,8 @@ perf_json="$(jq -nc --argjson ph "$phase_json" --arg att "$attempt" --arg sc "$n
 jq -n --arg id "$job_id" --arg mode "$mode" --arg started "${started:-$now}" --arg finished "$now" --arg status "$status" \
   --argjson repo "$repo_obj" --argjson generator "$gen_obj" --argjson dirty "$dirty" \
   --arg structural "$structural" --arg semantic "$semantic" --arg vout "$vout" --arg outputs "$outputs" \
-  --argjson norm "$out" --slurpfile art "$art" --argjson lint "$docs_lint" --arg redacted "$redacted" --arg uncited "$cov_uncited_manifests" --slurpfile prev "$prev_manifest" --argjson perf "$perf_json" '
-  {ckb_version: ($art[0].ckb_version // "0.3"),
+  --argjson norm "$out" --slurpfile art "$art" --argjson lint "$docs_lint" --arg redacted "$redacted" --arg uncited "$cov_uncited_manifests" --slurpfile prev "$prev_manifest" --argjson perf "$perf_json" --arg profile "$profile" --argjson prodw "$(printf '%s\n' "${prod_warn[@]+"${prod_warn[@]}"}" | jq -Rn '[inputs | select(length > 0)]')" '
+  {ckb_version: ($art[0].ckb_version // "0.4"), profile: $profile,
    job: {id: $id, mode: $mode, started_at: $started, finished_at: $finished, generator: $generator},
    status: $status,
    repo: ($repo + {dirty_worktree: $dirty}),
@@ -203,7 +219,7 @@ jq -n --arg id "$job_id" --arg mode "$mode" --arg started "${started:-$now}" --a
    coverage: ($art[0].coverage // null),
    confidence_summary: $art[0].confidence_summary,
    entity_counts: (($art[0].entities | map_values(length)) + {relations: ($art[0].relations // [] | length)}),
-   warnings: ($norm.warnings
+   warnings: ($prodw + $norm.warnings
               + (if ($redacted | tonumber) > 0 then ["redacted \($redacted) occurrence(s) of secret values copied from repo config into the KB"] else [] end)
               + [$uncited | split("\n")[] | select(. != "") | "coverage: manifest not cited by any dependency: \(.)"]),
    feedback: (

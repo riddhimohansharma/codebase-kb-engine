@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 pass=0; fail=0
 ok(){ if eval "$2"; then pass=$((pass + 1)); echo "PASS $1"; else fail=$((fail + 1)); echo "FAIL $1"; fi; }
 LINES='{"src/api/routes.ts":50,"src/worker/job.ts":50,"src/worker/sub/x.ts":50,"package.json":50,"src/worker/package.json":50,"lib/orphan.ts":50,"app.ts":50}'
-norm(){ jq -c --argjson repo '{"url":"https://github.com/a/b","branch":"main","commit_sha":"0123456789abcdef0123456789abcdef01234567","generated_at":"2026-10-15T00:00:00Z"}' --argjson generator '{"name":"x","version":"1"}' --argjson roots '[]' --argjson lines "$LINES" -L "$ROOT/spec/v0.3" -f "$ROOT/scripts/normalize.jq" <<<"$1"; }
+norm(){ jq -c --argjson repo '{"url":"https://github.com/a/b","branch":"main","commit_sha":"0123456789abcdef0123456789abcdef01234567","generated_at":"2026-10-15T00:00:00Z"}' --argjson generator '{"name":"x","version":"1"}' --argjson roots '[]' --argjson lines "$LINES" -L "$ROOT/spec/v0.4" -f "$ROOT/scripts/normalize.jq" "${@:2}" <<<"$1"; }
 P(){ echo "{\"path\":\"$1\",\"line\":$2}"; }
 comp(){ echo "{\"id\":\"c-$1\",\"name\":\"$1\",\"module_id\":\"$2\",\"kind\":\"service\",\"confidence\":\"confirmed\",\"provenance\":[$(P "$3" 1)]}"; }
 iface(){ echo "{\"id\":\"i-$1\",\"name\":\"$1\",\"kind\":\"http\",\"role\":\"$2\",\"service_key\":\"s\",\"http\":{\"method\":\"GET\",\"path\":\"/$1\"},\"confidence\":\"confirmed\",\"provenance\":[$(P "$3" 3)]}"; }
@@ -31,5 +31,15 @@ ok "an entity without valid provenance is skipped (nothing invented)" 'D5="$(mk 
 ok "enforces/imports/other model edges are untouched"           'D6="$(mk "$ROOTC,$WORKC" "" "" "[{\"from\":\"c-root\",\"to\":\"c-worker\",\"kind\":\"imports\",\"confidence\":\"inferred\",\"provenance\":[$(P app.ts 1)]}]")"; has "$D6" imports "== 1"'
 ok "output is deterministic"                                    '[ "$(norm "$D1")" = "$(norm "$D1")" ]'
 ok "the contract no longer asks scouts to write provides/consumes/depends_on" '! grep -q "Every interface needs at least one" "$ROOT/skills/ckb-contract/SKILL.md" && ! grep -q "Every interface needs a \`provides\`" "$ROOT/agents/scout.md" && grep -q "derived by the normalizer" "$ROOT/skills/ckb-contract/SKILL.md"'
+# v0.4 product chain: intent wins over inferred by key; part_of derived; realizes -> cost; lineage from the prior artifact
+D7='{"entities":{"components":[{"id":"c-root","name":"root","path":".","kind":"service","confidence":"inferred","provenance":[{"path":"app.ts","line":1}]}],"capabilities":[{"key":"checkout","name":"Checkout","provenance":[{"path":"app.ts","line":1}]}],"features":[{"key":"pay","name":"Pay","capability":"checkout","status":"keep","provenance":[{"path":"app.ts","line":2}]},{"key":"orphan","capability":"nope","provenance":[{"path":"app.ts","line":2}]}]},"relations":[{"from":"c-root","to":"pay","kind":"realizes","confidence":"inferred","provenance":[{"path":"app.ts","line":3}]}]}'
+INT='{"portfolio":{"product":"Shop","business_unit":"Commerce"},"features":[{"key":"pay","capability":"checkout","status":"improve","value":"revenue"}]}'
+N7="$(norm "$D7" --argjson intent "$INT" --argjson prior '{"repo":{"commit_sha":"abc"},"entities":{"features":[{"id":"feature:gone"}]}}' --arg profile lite)"
+ok "v0.4: ckb_version 0.4 and generator.profile"              '[ "$(jq -r ".artifact.ckb_version + .artifact.generator.profile" <<<"$N7")" = 0.4lite ]'
+ok "v0.4: intent wins (status/value from intent, source intent)" 'jq -e ".artifact.entities.features[0] | .id == \"feature:pay\" and .source == \"intent\" and .status == \"improve\" and .value == \"revenue\"" <<<"$N7" >/dev/null'
+ok "v0.4: feature without an existing capability is dropped"  'jq -e "(.artifact.entities.features | length) == 1 and any(.warnings[]; contains(\"orphan\"))" <<<"$N7" >/dev/null'
+ok "v0.4: part_of and realizes edges, cost counts"            'jq -e "any(.artifact.relations[]; .kind == \"part_of\" and .to == \"capability:checkout\") and any(.artifact.relations[]; .kind == \"realizes\" and .to == \"feature:pay\") and .artifact.entities.features[0].cost.components == 1" <<<"$N7" >/dev/null'
+ok "v0.4: portfolio and lineage"                              'jq -e ".artifact.portfolio == {product:\"shop\",business_unit:\"commerce\"} and .artifact.lineage.prior_commit == \"abc\" and .artifact.lineage.removed == [\"feature:gone\"]" <<<"$N7" >/dev/null'
+ok "v0.4: semantic rules pass (R17)"                          '[ "$(jq ".artifact" <<<"$N7" | jq -L "$ROOT/spec/v0.4" -f "$ROOT/spec/v0.4/semantic.jq" | jq length)" = 0 ]'
 echo "derive tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
