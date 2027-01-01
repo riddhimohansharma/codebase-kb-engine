@@ -59,5 +59,15 @@ ok "command ids follow the spec derivation (R8) and the artifact passes schema +
 ok "spec semantic rules (v0.4) pass on the artifact"           '[ "$(jq -r -L "$ROOT/spec/v0.4" -f "$ROOT/spec/v0.4/semantic.jq" "$A" | jq length)" = 0 ]'
 ok "kbq view commands answers from the artifact"                '"$ROOT/scripts/kbq.sh" view "$KB" commands test | jq -e "map(.command) | index(\"bundle exec rspec\") != null" >/dev/null'
 ok "an uncited fixture manifest does not gate completeness, but stays visible in coverage" '! grep -q "manifest not cited: tests/fixtures" "$T/f.out" && jq -e ".coverage.buckets.manifests.uncited | index(\"tests/fixtures/x/package.json\") != null" "$A" >/dev/null'
+
+# /kb-lite command file: Opus orchestrator over the two lite.sh calls; /kb --lite delegates to it
+KL="$ROOT/commands/kb-lite.md"; fm(){ awk 'NR == 1 && /^---$/ {f = 1; next} f && /^---$/ {exit} f' "$KL"; }
+ok "kb-lite.md frontmatter pins model opus"                    'fm | grep -qx "model: opus"'
+ok "kb-lite.md frontmatter has the kb.md argument hint (minus --lite)" 'fm | grep -qF "argument-hint: \"[--force] [--fresh] [--no-agent-context] [<repo-url> [branch]] [focus]\""'
+ok "kb-lite.md runs lite.sh prep and lite.sh finish"           'grep -qF "scripts/lite.sh\" prep" "$KL" && grep -qF "scripts/lite.sh\" finish" "$KL"'
+ok "kb-lite.md keeps the safety rules"                         'grep -q "READ-ONLY" "$KL" && grep -q "never commit, push" "$KL" && grep -q "INTENT.md" "$KL" && grep -q "clone.sh\" destroy" "$KL" && grep -q "Do not run it yourself" "$KL"'
+ok "kb-lite.md probes write permission and caps its turns"     'grep -q "manifest.json. with .{\"status\":\"running\"}" "$KL" && grep -q "at most 10 turns" "$KL"'
+ok "kb.md --lite delegates to kb-lite.md"                      'grep -q "commands/kb-lite.md" "$ROOT/commands/kb.md" && ! grep -q "L1. Scouts" "$ROOT/commands/kb.md"'
+ok "every script kb-lite.md names exists and is pre-approved by the guard" 'for s in $(grep -oE "scripts/[a-z-]+\.sh" "$KL" | sort -u); do [ -x "$ROOT/$s" ] && grep -q "$(basename "$s")" "$ROOT/hooks/guard.sh" || exit 1; done'
 echo "commands tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
