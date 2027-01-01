@@ -48,6 +48,23 @@ ok "a different plugin version invalidates"                    'redo; "$C" begin
 ok "a fresh start resets audit and attempts"                   '"$C" mark "$KB" audit 1/1 >/dev/null; "$C" begin "$KB" "$R" --force >/dev/null; st | jq -e ".audit == null and .finalize_attempts == 0" >/dev/null'
 ok "docs from an earlier KB run are not counted as done after a fresh start" 'printf "# old\n" > "$KB/02-functional-workflows.md"; sleep 1; "$C" begin "$KB" "$R" --force >/dev/null; ! st | jq -e ".docs.done | index(\"02-functional-workflows.md\") != null" >/dev/null'
 
+# prior snapshot: taken once per run on a fresh start, AFTER the clear; a resume never retakes it (finalize diffs against it)
+echo '{"repo":{"commit_sha":"p1"},"entities":{}}' > "$KB/ckb.json"
+ok "a fresh start snapshots ckb.json to .prior.json (it survives the clear)" '"$C" begin "$KB" "$R" --force >/dev/null && [ "$(jq -r .repo.commit_sha "$DD/.prior.json")" = p1 ]'
+echo '{"repo":{"commit_sha":"attempt1"},"entities":{}}' > "$KB/ckb.json"
+ok "a resume keeps the snapshot (never this run's own finalize attempt)" '"$C" begin "$KB" "$R" | grep -q "^RESUME=yes" && [ "$(jq -r .repo.commit_sha "$DD/.prior.json")" = p1 ]'
+ok "status reports the snapshot"                              'st | jq -e ".prior == true" >/dev/null'
+echo '{"entities":{}}' > "$DD/_prior.json"
+ok "carry fragment _prior.json is scope prior: done, never pending" 'st | jq -e "(.scopes.done | index(\"prior\") != null) and ([.scopes.pending[] | select(test(\"prior\"))] == [])" >/dev/null && ! pend | grep -q prior'
+ok "a fresh start clears the carry fragment with the rest of the draft" '"$C" begin "$KB" "$R" --force >/dev/null && [ ! -e "$DD/_prior.json" ] && [ "$(jq -r .repo.commit_sha "$DD/.prior.json")" = attempt1 ]'
+printf 'not json {' > "$KB/ckb.json"
+ok "an invalid ckb.json is never snapshotted"                 '"$C" begin "$KB" "$R" --force >/dev/null && [ ! -e "$DD/.prior.json" ] && st | jq -e ".prior == false" >/dev/null'
+rm -f "$KB/ckb.json"
+ok "no ckb.json -> no snapshot"                               '"$C" begin "$KB" "$R" --force >/dev/null && [ ! -e "$DD/.prior.json" ]'
+ln -s "$T/elsewhere-prior" "$DD/.prior.json"
+ok "refuses a symlinked .prior.json"                          '"$C" begin "$KB" "$R" >/dev/null 2>&1; [ $? -eq 2 ]'
+rm -f "$DD/.prior.json"; "$C" begin "$KB" "$R" --force >/dev/null
+
 # safety: this script is pre-approved by the guard, so it must refuse everything but its own files
 ok "refuses an unmarked dir"                                   'mkdir -p "$T/un/.ckb"; "$C" begin "$T/un/.ckb" "$R" >/dev/null 2>&1; [ $? -eq 2 ] && [ ! -e "$T/un/.ckb/ckb.draft.d" ]'
 mkdir -p "$T/real"; : > "$T/real/.ckb-output"; ln -s "$T/real" "$T/linkkb"
@@ -81,6 +98,8 @@ ok "the guard pre-approves checkpoint.sh by plugin path"       'grep -q "|checkp
 # profiles: the profile is part of the resume key; freshness lets a full KB serve a lite request, never the reverse
 ok "a different profile invalidates the resume key"            '"$C" begin "$KB" "$R" --focus billing >/dev/null; "$C" begin "$KB" "$R" --focus billing --profile lite | grep -q "^RESUME=fresh REASON=source-or-plugin-or-focus-changed"'
 ok "the same profile resumes and is recorded"                   '"$C" begin "$KB" "$R" --focus billing --profile lite | grep -q "^RESUME=yes" && [ "$(jq -r .profile "$DD/.checkpoint.json")" = lite ]'
+ok "lite: status never lists the 00-07 docs as pending (lite writes none)" '"$C" status "$KB" | sed -n 1p | jq -e ".docs.pending == []" >/dev/null && ! pend | grep -q "doc:"'
+ok "full: the 00-07 docs are still pending"                     '"$C" begin "$KB" "$R" --focus billing >/dev/null; pend | grep -q "doc:00-overview.md"'
 ok "an unknown profile is refused"                              '! "$C" begin "$KB" "$R" --profile huge 2>/dev/null'
 FR="$ROOT/scripts/freshness.sh"; FK="$(mktemp -d)"; git -C "$R" rev-parse HEAD > /dev/null
 jq -n --arg s "$(git -C "$R" rev-parse HEAD)" '{repo:{commit_sha:$s}, generator:{version:"x"}}' > "$FK/ckb.json"

@@ -9,7 +9,10 @@
 # (bash 3.2 compares times to the second, so "newer or same second as the start marker" counts as this run's work.)
 # Run key = HEAD commit + hash of uncommitted source changes (outside .ckb, CLAUDE.md, AGENTS.md) + plugin version + focus + profile (lite|full; default env CKB_PROFILE or full).
 # Any difference => resume is refused and the stale draft is cleared (fragments from different source states never mix).
-# Writes ONLY <marked KB dir>/ckb.draft.d/.checkpoint.json and .checkpoint-begin (and clears ckb.draft.d on a fresh start).
+# Writes ONLY <marked KB dir>/ckb.draft.d/.checkpoint.json, .checkpoint-begin and .prior.json (and clears ckb.draft.d on a fresh start).
+# .prior.json: snapshot of the KB's ckb.json taken once per run, AFTER the fresh-start clear (a resume keeps it), so finalize
+# diffs lineage and carry.sh carries entities against the KB as it was before this run, never against an earlier finalize attempt.
+# _prior.json (written by carry.sh) is the fragment of scope `prior`: counted as done, never pending.
 # Plugin scripts are pre-approved by the guard, so every path is checked: marked dir, no symlinks, fixed file names.
 # bash 3.2+, jq 1.6+.
 set -uo pipefail
@@ -18,8 +21,8 @@ die(){ echo "checkpoint: $*" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || die "jq is required"
 verb="${1:-}"; kb="${2:-}"; [ -n "$verb" ] && [ -n "$kb" ] || die "usage: checkpoint.sh begin|status|mark <kb_dir> ..."
 [ -d "$kb" ] && [ ! -L "$kb" ] && [ -f "$kb/.ckb-output" ] || die "not a marked KB dir (REFUSED): $kb"
-kb="$(cd "$kb" && pwd -P)"; dd="$kb/ckb.draft.d"; cp="$dd/.checkpoint.json"; begin="$dd/.checkpoint-begin"
-[ ! -L "$dd" ] && [ ! -L "$cp" ] && [ ! -L "$begin" ] || die "symlink in checkpoint paths (REFUSED)"
+kb="$(cd "$kb" && pwd -P)"; dd="$kb/ckb.draft.d"; cp="$dd/.checkpoint.json"; begin="$dd/.checkpoint-begin"; snap="$dd/.prior.json"
+[ ! -L "$dd" ] && [ ! -L "$cp" ] && [ ! -L "$begin" ] && [ ! -L "$snap" ] || die "symlink in checkpoint paths (REFUSED)"
 sha(){ { shasum -a 256 2>/dev/null || sha256sum; } | cut -d' ' -f1; }
 atomic(){ cat > "$cp.tmp.$$" && mv -f "$cp.tmp.$$" "$cp"; }   # stdin -> checkpoint file
 
@@ -41,6 +44,10 @@ case "$verb" in
     if [ -n "$reason" ]; then
       rm -rf "$dd"; mkdir -p "$dd" || die "could not create $dd"
       : > "$begin"
+      # prior-artifact snapshot (taken after the clear so it survives it); an invalid or symlinked ckb.json is never snapshotted
+      if [ -f "$kb/ckb.json" ] && [ ! -L "$kb/ckb.json" ] && jq -e 'type == "object"' "$kb/ckb.json" >/dev/null 2>&1; then
+        jq -c . "$kb/ckb.json" > "$snap.tmp.$$" && mv -f "$snap.tmp.$$" "$snap" || { rm -f "$snap.tmp.$$"; die "could not snapshot ckb.json"; }
+      fi
       jq -nc --arg key "$key" --arg head "$head" --arg ver "$ver" --arg profile "$profile" '{key:$key, head:$head, plugin_version:$ver, profile:$profile, audit:null, finalize_attempts:0}' | atomic
       echo "RESUME=fresh REASON=$reason KEY=$key"
     else
@@ -59,16 +66,17 @@ case "$verb" in
     # a fragment is done when it is non-empty valid JSON; anything else is pending (a half-written file is never trusted)
     done_list=""; for f in "$dd"/*.json; do
       [ -f "$f" ] || continue; b="$(basename "$f")"; [ "$b" = .inventory.json ] && continue
-      [ -s "$f" ] && jq -e 'type == "object"' "$f" >/dev/null 2>&1 && done_list="$done_list ${b%.json}"
+      b="${b%.json}"; [ "$b" = _prior ] && b=prior   # carry.sh's carried-forward fragment: scope `prior`
+      [ -s "$f" ] && jq -e 'type == "object"' "$f" >/dev/null 2>&1 && done_list="$done_list $b"
     done
     done_json="$(printf '%s\n' $done_list | jq -R . | jq -sc 'map(select(length>0)) | sort')"
     docs_json="$(for f in "$kb"/0[0-7]-*.md; do [ -s "$f" ] && [ ! "$begin" -nt "$f" ] && basename "$f"; done 2>/dev/null | jq -R . | jq -sc 'map(select(length>0)) | sort')"
-    jq -nc --argjson inv "$inv_ok" --argjson scopes "$scopes" --argjson done "$done_json" --argjson docs "$docs_json" --slurpfile cp "$cp" '
+    jq -nc --argjson inv "$inv_ok" --argjson scopes "$scopes" --argjson done "$done_json" --argjson docs "$docs_json" --argjson prior "$([ -s "$snap" ] && echo true || echo false)" --slurpfile cp "$cp" '
       ($scopes + (if $inv then ["inventory"] else [] end) | unique) as $want
       | ($want - $done) as $pend_scouts
-      | (["00-overview.md","01-technical-architecture.md","02-functional-workflows.md","03-business-rules.md","04-system-context-and-gaps.md","05-operations.md","06-security-and-data.md","07-decisions.md"] - $docs) as $pend_docs
+      | ((if $cp[0].profile == "lite" then [] else ["00-overview.md","01-technical-architecture.md","02-functional-workflows.md","03-business-rules.md","04-system-context-and-gaps.md","05-operations.md","06-security-and-data.md","07-decisions.md"] end) - $docs) as $pend_docs   # lite writes no 00-07 docs
       | {checkpoint: true, key: $cp[0].key, inventory: $inv, scopes: {expected: $scopes, done: $done, pending: $pend_scouts}, docs: {done: $docs, pending: $pend_docs},
-         audit: $cp[0].audit, finalize_attempts: $cp[0].finalize_attempts}' > "$dd/.status.tmp.$$" 2>/dev/null || die "could not compute status"
+         prior: $prior, audit: $cp[0].audit, finalize_attempts: $cp[0].finalize_attempts}' > "$dd/.status.tmp.$$" 2>/dev/null || die "could not compute status"
     cat "$dd/.status.tmp.$$"; pend="$(jq -r '[(if .inventory then empty else "inventory" end), (.scopes.pending[] | "scout:" + .), (.docs.pending[] | "doc:" + .), (if .audit == null then "audit" else empty end)] | join(",")' "$dd/.status.tmp.$$")"; rm -f "$dd/.status.tmp.$$"
     echo "PENDING=${pend:-none}" ;;
 
