@@ -3,8 +3,9 @@
 # what no changed file can have invalidated, so scouts re-scan just the changed files.
 # Usage: carry.sh <kb_dir> <changed-files-file>     (file = newline-separated repo-relative paths; empty file = nothing changed)
 # Source: <kb_dir>/ckb.draft.d/.prior.json (checkpoint.sh's per-run snapshot), else <kb_dir>/ckb.json. No prior -> CARRIED=0, no file.
-# Keeps: every entity (capabilities and features included) none of whose provenance paths is changed; relations whose from and
-# to are both kept and whose own provenance is not changed. FINAL ids are kept as local ids; cost, risk and lineage are dropped.
+# Keeps: every entity (capabilities and features included) with at least one provenance entry and none of whose provenance
+# paths is changed (no provenance = nothing to re-verify it against, so it is re-scouted); relations whose from and to are both
+# kept and whose own provenance (possibly none) is not changed. FINAL ids are kept as local ids; cost, risk and lineage are dropped.
 # Prints CARRIED=<n entities> RELATIONS=<n>. Exit: 0 · 1 unreadable prior · 2 usage/REFUSED. bash 3.2+, jq 1.6+. Deterministic.
 set -euo pipefail
 die(){ code="$1"; shift; echo "carry: $*" >&2; exit "$code"; }
@@ -27,7 +28,8 @@ trap 'rm -f "$tmp" "$tmp.ch"' EXIT
 jq -S --slurpfile ch "$tmp.ch" '
   $ch[0] as $c
   | def untouched: all((.provenance // [])[]; ((.path // "") | sub("^(\\./)+"; "")) as $p | $c[$p] | not);
-  ((.entities // {}) | map_values([.[]? | select(type == "object" and (.id | type) == "string") | select(untouched) | del(.cost, .risk)])
+  def cited: ((.provenance // []) | type == "array" and length > 0);
+  ((.entities // {}) | map_values([.[]? | select(type == "object" and (.id | type) == "string") | select(cited and untouched) | del(.cost, .risk)])
     | with_entries(select(.value | length > 0))) as $ents
   | ([$ents[][] | .id] | map({key: ., value: true}) | from_entries) as $kept
   | {entities: $ents,

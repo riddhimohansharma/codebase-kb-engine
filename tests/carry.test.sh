@@ -21,14 +21,21 @@ ok "no relation endpoint is missing from the carried entities" 'jq -e "([.entiti
 ok "relations between kept entities are kept"                 'rel component:src component:src/orders'
 ok "final ids are kept as the local ids"                      'jq -e "[.entities[][] | .id] | all(test(\"^[a-z_]+:\"))" "$O" >/dev/null && [ "$(jq -r ".entities.features[] | select(.id == \"feature:place-order\") | .key" "$O")" = place-order ]'
 ok "cost, risk and lineage are dropped; only entities + relations" 'jq -e "(keys == [\"entities\",\"relations\"]) and ([.entities[][] | select(has(\"cost\") or has(\"risk\"))] == [])" "$O" >/dev/null'
-ok "an entity without provenance is kept"                     'has business_rule:refund-window'
+ok "an entity without provenance is dropped (nothing to re-verify it against)" '! has business_rule:refund-window'
+ok "an entity cited only in an unchanged file is kept"       'has component:src/orders && jq -e ".entities.components[] | select(.id == \"component:src/orders\") | .provenance | length > 0" "$O" >/dev/null'
+ok "a relation to a dropped provenance-less entity is dropped" '! rel business_rule:refund-window feature:refunds'
 cp "$O" "$T/first.json"; "$C" "$KB" "$T/changed" >/dev/null
 ok "deterministic: same input, same bytes"                    'cmp -s "$O" "$T/first.json"'
 
 printf 'packages/orders-client/tsconfig.json\n' > "$T/ch2"; "$C" "$KB" "$T/ch2" >/dev/null
 ok "a relation cited in a changed file is dropped even when both ends are kept" 'has component:packages/orders-client && has component:src/lib && ! rel component:packages/orders-client component:src/lib'
 : > "$T/none"; "$C" "$KB" "$T/none" >/dev/null
-ok "nothing changed -> every entity carried"                  '[ "$(ids | wc -l | tr -d " ")" = "$(jq "[.entities[][]] | length" "$FX")" ]'
+ok "nothing changed -> every cited entity carried"            '[ "$(ids | wc -l | tr -d " ")" = "$(jq "[.entities[][] | select((.provenance // []) | length > 0)] | length" "$FX")" ]'
+# a relation without provenance survives when both ends are kept
+jq '.relations = [{from: "component:src", kind: "contains", to: "component:src/orders"}] | .entities = {components: [.entities.components[] | select(.id == "component:src" or .id == "component:src/orders")]}' "$FX" > "$KB/ckb.draft.d/.prior.json"
+"$C" "$KB" "$T/none" >/dev/null
+ok "a provenance-less relation between kept entities is kept" 'rel component:src component:src/orders'
+rm -f "$KB/ckb.draft.d/.prior.json"
 printf 'INTENT.md\n' > "$T/ch3"; "$C" "$KB" "$T/ch3" >/dev/null
 ok "capabilities and features follow their provenance too"    '! has capability:checkout && ! has feature:place-order && has capability:fulfilment'
 
@@ -53,6 +60,16 @@ rm -f "$O"; ln -s "$T/elsewhere.json" "$O"
 ok "refuses a symlinked _prior.json (no write-through)"       '"$C" "$KB" "$T/none" >/dev/null 2>&1; [ $? -eq 2 ] && [ ! -e "$T/elsewhere.json" ]'
 rm -f "$O"
 ok "usage errors exit 2"                                      '"$C" >/dev/null 2>&1; [ $? -eq 2 ] && "$C" "$KB" >/dev/null 2>&1; [ $? -eq 2 ] && "$C" "$KB" "$T/missing" >/dev/null 2>&1; [ $? -eq 2 ]'
+
+# kbq claims audits only new fragments: carried _prior.json claims were audited on an earlier run
+K="$ROOT/scripts/kbq.sh"; KQ="$T/kq"; mkdir -p "$KQ/ckb.draft.d"
+br(){ jq -n --arg id "$1" --arg p "$2" '{id: $id, statement: $id, confidence: "confirmed", provenance: [{path: $p, line: 1}]}'; }
+jq -n --argjson a "$(br business_rule:old-a a/x.ts)" --argjson b "$(br business_rule:old-b a/y.ts)" '{entities: {business_rules: [$a, $b]}}' > "$KQ/ckb.draft.d/_prior.json"
+jq -n --argjson a "$(br rule:new-1 src/p.ts)" --argjson b "$(br rule:new-2 src/q.ts)" '{entities: {business_rules: [$a, $b]}}' > "$KQ/ckb.draft.d/new.json"
+ok "kbq claims skips _prior.json when new fragments exist"     '[ "$("$K" claims "$KQ" 2 | jq -c "map(.id)")" = "[\"rule:new-1\",\"rule:new-2\"]" ]'
+ok "kbq summary still counts _prior.json"                      '[ "$("$K" summary "$KQ")" = "business_rules=4" ]'
+rm -f "$KQ/ckb.draft.d/new.json"
+ok "kbq claims with only _prior.json -> []"                    '[ "$("$K" claims "$KQ")" = "[]" ]'
 
 # checkpoint integration: the carried fragment is the done scope `prior`
 R="$T/r"; mkdir -p "$R"; git -C "$R" init -q -b main; echo x > "$R/a.txt"; git -C "$R" add -A; git -C "$R" -c user.email=t@t -c user.name=t commit -qm i

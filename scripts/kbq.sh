@@ -21,6 +21,12 @@ src(){ # JSON array of draft fragments, else the artifact
   elif [ -f "$1/ckb.draft.json" ]; then jq -s '.' "$1/ckb.draft.json"
   elif [ -f "$1/ckb.json" ]; then jq -s '.' "$1/ckb.json"
   else die "no draft or ckb.json in $1"; fi; }
+claims_src(){ # like src, minus carry.sh's _prior.json (already audited); [] when it is the only fragment
+  if ls "$1"/ckb.draft.d/*.json >/dev/null 2>&1; then
+    set --  "$1"/ckb.draft.d/*.json; n=0
+    for f in "$@"; do [ "$(basename "$f")" = _prior.json ] || { set -- "$@" "$f"; n=$((n + 1)); }; done
+    shift $(($# - n)); if [ "$n" -gt 0 ]; then jq -s '.' "$@"; else echo '[]'; fi
+  else src "$1"; fi; }
 cmd="${1:-}"; shift || true
 case "$cmd" in
   summary) [ -d "${1:-}" ] || die "usage: kbq.sh summary <kb_dir>"
@@ -30,7 +36,7 @@ case "$cmd" in
   ids) [ -d "${1:-}" ] && [ -n "${2:-}" ] || die "usage: kbq.sh ids <kb_dir> <collection>"
     src "$1" | jq -r --arg c "$2" '.[] | (.entities[$c] // [])[] | "\(.id)\t\(.name // "")"' ;;
   claims) [ -d "${1:-}" ] || die "usage: kbq.sh claims <kb_dir> [max]"; max="${2:-15}"
-    src "$1" | jq -c --argjson max "$max" '[.[] | .entities // {} |
+    claims_src "$1" | jq -c --argjson max "$max" '[.[] | .entities // {} |
         ([(.interfaces // [])[] | select(.role == "consumes")] | map(. + {_c: "interfaces", _p: 0})) +
         ([(.business_rules // [])[]] | map(. + {_c: "business_rules", _p: 1})) +
         ([(.datastores // [])[]] | map(. + {_c: "datastores", _p: 2})) | .[]]
