@@ -40,7 +40,7 @@ def acc_project($human):
   ([sections[] as $s | (proj($s) + ($hum[$s] // [])) as $ls | {s: $s, lines: $ls}]) as $all
 | ("# Agent context — " + $name) as $h1
 | ("<!-- ckb-ac:begin acc=0.1 ckb=\($a.ckb_version) commit=\($a.repo.commit_sha) -->") as $begin
-| "<!-- ckb-ac:end -->" as $end
+| "<!-- ckb-ac:end -->" as $endmark
 | ([ ($a.repo_profile.languages // [])[] | .name ] | .[0:2] | map(ascii_downcase)) as $langs
 | ($a.repo_profile.taxonomy // {}) as $t
 | ("A " + (if ($langs | length) > 0 then ($langs | join(" and ")) + " " else "" end) + "repository"
@@ -53,5 +53,5 @@ def acc_project($human):
      ("- " + $x.l | words) as $w | if .used + $w <= 400 then .used += $w | .keep += [$x] else . end)) as $b
 | [$begin, $h1, "", $desc, ""]
   + ([sections[] as $s | ["## " + $s] + ([$b.keep[] | select(.s == $s) | "- " + .l] | if length == 0 then ["- None recorded."] else . end) + [""]] | add)
-  + [$end]
+  + [$endmark]
 | join("\n");
