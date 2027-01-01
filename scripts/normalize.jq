@@ -342,7 +342,16 @@ def merge_group: (sort_by(.confidence | rank) | .[0]) as $best
   | $best + {provenance: ([.[].provenance[]] | unique_by([.path, .line, .end_line]) | sort_by([.path, .line, (.end_line // 0)]))};
 
 # ---------- pipeline ----------
-. as $draft
+# scouts sometimes write provenance as "path:line", "path:10-20" or a bare path, alone or inside the array: parse it into
+# {path, line[, end_line]} objects before anything reads it (format leniency only; every entry is still verified below)
+def prov_one: if type == "string" then
+      (capture("^(?<p>.+?):(?<l>[0-9]+)(-(?<e>[0-9]+))?$") // null) as $m
+      | if $m then {path: $m.p, line: ($m.l | tonumber)} + (if $m.e then {end_line: ($m.e | tonumber)} else {} end) else {path: ., line: 1} end
+    else . end;
+def prov_fix: if has("provenance") then .provenance |= (if type == "string" then [prov_one] elif type == "array" then map(prov_one) else . end) else . end;
+(.entities |= (if type == "object" then map_values(if type == "array" then map(if type == "object" then prov_fix else . end) else . end) else . end))
+| (if (.relations | type) == "array" then .relations |= map(if type == "object" then prov_fix else . end) else . end)
+| . as $draft
 | ["components","interfaces","dependencies","datastores","business_rules","workflows","artifacts","services","config_keys","external_services","api_specs","commands","invariants"] as $colls
 | def ext_domain_ok: ((.domain // .url // .name // "") | tostring | sub("^[a-zA-Z]+://"; "") | sub("^[^@/]*@"; "") | split("/")[0] | sub(":[0-9]+$"; "") | ascii_downcase | gsub("[^a-z0-9.-]"; "")) | test("^[a-z0-9-]+(\\.[a-z0-9-]+)+$");
   [ $colls[] as $c | ($draft.entities[$c] // [])[] | select(type == "object")

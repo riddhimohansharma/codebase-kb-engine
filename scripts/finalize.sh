@@ -96,7 +96,8 @@ rroot="$(cd "$repo" && pwd -P)"; aroot="$(cd "$repo" && pwd)"
 roots="$(jq -nc --arg a "$rroot" --arg b "$aroot" --arg c "${repo%/}" '[$a, $b, $c] | unique')"
 tmpd="$(mktemp -d)"; trap 'rm -rf "$tmpd"' EXIT
 git -C "$repo" ls-files -co --exclude-standard > "$tmpd/files" 2>/dev/null
-jq -r --argjson roots "$roots" '[(.. | objects | select(has("path") and has("line")) | .path), (.. | objects | .provenance? | arrays | .[] | objects | .path) | strings] | unique | .[]
+jq -r --argjson roots "$roots" '[(.. | objects | select(has("path") and has("line")) | .path), (.. | objects | .provenance? | (if type == "string" then [.] elif type == "array" then . else [] end) | .[]
+    | if type == "string" then ((capture("^(?<p>.+?):[0-9]+(-[0-9]+)?$") | .p) // .) elif type == "object" then .path else empty end) | strings] | unique | .[]
   | . as $p | ([$roots[] | select($p | startswith(. + "/"))] | first) as $r | (if $r then $p[($r|length)+1:] else $p end) | sub("^(\\./)+"; "")' "$draft" \
   | grep -v -e '^/' -e '\.\.' -e '^\.ckb$' -e '^\.ckb/' | sort -u > "$tmpd/cited"
 grep -Fxf "$tmpd/files" "$tmpd/cited" | while IFS= read -r f; do [ -f "$repo/$f" ] && printf '%s\t%s\n' "$f" "$(wc -l < "$repo/$f" | tr -d ' ')"; done \

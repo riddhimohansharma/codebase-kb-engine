@@ -188,5 +188,32 @@ ok "finalize: path-only capability/feature/realizes survive (lite)" 'jq -e "([.e
 ok "finalize: no provenance drop warnings in the manifest"  'jq -e "[.warnings[]? | select(test(\"verifiable provenance|dropped realizes\"))] == []" "$FKB/manifest.json" >/dev/null'
 ok "finalize: artifact passes validation"                   'jq -e ".validation.structural != \"fail\" and .validation.semantic == \"pass\"" "$FKB/manifest.json" >/dev/null && { [ "$HAVE_SCHEMA" = 0 ] || uvx --quiet check-jsonschema --schemafile "$ROOT/spec/v0.4/ckb.schema.json" "$FA" >/dev/null; }'
 ok "finalize: coverage counts a string-line feature citation of application.properties" 'jq -e ".coverage.buckets.config.uncited | index(\"src/main/resources/application.properties\") == null" "$FA" >/dev/null && jq -e ".coverage.buckets.config.cited >= 1" "$FA" >/dev/null'
+# string-form provenance from a scout ("path:line", "path:a-b", bare path) is parsed, not dropped
+cat > "$T/sp.json" <<EOF
+{"entities":{"components":[{"id":"c","name":"root","module_id":".","kind":"service","confidence":"confirmed","provenance":"app.ts:1"}],
+ "dependencies":[{"id":"inventory:dep:docker:openjdk","name":"openjdk","purl":"pkg:docker/library/openjdk","manifest_path":"package.json","scope":"build","source":"registry","confidence":"confirmed","provenance":"package.json:1"},
+                 {"id":"d2","name":"stripe","purl":"pkg:npm/stripe","manifest_path":"src/package.json","scope":"runtime","source":"registry","confidence":"confirmed","provenance":["src/package.json:3-4"]}]},"relations":[]}
+EOF
+norm "$T/sp.json" --arg profile lite --slurpfile priorf /dev/null > "$T/sp.out.json" || echo "FAIL string-provenance normalize errored"
+ok "string provenance path:line is kept (docker dependency)"   'q "$T/sp.out.json" "[.artifact.entities.dependencies[] | select(.manifest_path == \"package.json\") | .provenance[] | select(.path == \"package.json\" and .line == 1)] | length == 1"'
+ok "string provenance path:a-b inside an array is kept"        'q "$T/sp.out.json" "[.artifact.entities.dependencies[] | select(.manifest_path == \"src/package.json\") | .provenance[] | select(.line == 3 and .end_line == 4)] | length == 1"'
+ok "string provenance keeps component confirmed"               'q "$T/sp.out.json" "[.artifact.entities.components[] | select(.confidence == \"confirmed\")] | length == 1"'
+ok "string-provenance artifact is valid"                       'valid "$T/sp.out.json"'
+# end to end: a dependency cited only by string provenance (campaignservice DockerfileTest) is kept and its manifest counts as cited
+FR2="$T/fr2"; mkdir -p "$FR2/src"; git -C "$FR2" init -q -b main
+seq 1 9 > "$FR2/src/app.ts"; printf 'FROM amazoncorretto:21\n' > "$FR2/Dockerfile"; printf 'FROM openjdk:8-jdk-alpine\n' > "$FR2/DockerfileTest"
+git -C "$FR2" -c user.email=t@t -c user.name=t add -A && git -C "$FR2" -c user.email=t@t -c user.name=t commit -qm init
+FKB2="$(cd "$T" && "$ROOT/scripts/resolve-kb.sh" "$FR2" | sed -n 's/^KB_DIR=//p')"
+cat > "$FKB2/ckb.draft.json" <<'EOF'
+{"entities":{
+ "components":[{"id":"c","name":"c","module_id":".","kind":"service","confidence":"confirmed","provenance":[{"path":"src/app.ts","line":1}]}],
+ "dependencies":[{"id":"inventory:dep:docker:corretto","name":"amazoncorretto","purl":"pkg:docker/amazoncorretto","manifest_path":"Dockerfile","scope":"build","source":"registry","provenance":"Dockerfile:1"},
+                 {"id":"inventory:dep:docker:openjdk","name":"openjdk","purl":"pkg:docker/library/openjdk","manifest_path":"DockerfileTest","scope":"build","source":"registry","provenance":"DockerfileTest:1"}]},
+ "relations":[]}
+EOF
+"$ROOT/scripts/finalize.sh" "$FR2" "$FKB2" --profile lite --writers 0 > "$T/fout2" 2>&1
+FA2="$FKB2/ckb.json"; [ -f "$FA2" ] || FA2="$FKB2/ckb.json.rejected"
+ok "finalize: string-provenance docker dependencies kept"     'jq -e "[.entities.dependencies[].manifest_path] | sort == [\"Dockerfile\",\"DockerfileTest\"]" "$FA2" >/dev/null'
+ok "finalize: DockerfileTest not reported uncited"            '! grep -q "manifest not cited by any dependency: DockerfileTest" "$FKB2/manifest.json"'
 echo "normalize-v4 tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
