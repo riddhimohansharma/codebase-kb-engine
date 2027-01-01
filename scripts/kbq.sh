@@ -52,6 +52,7 @@ case "$cmd" in
     else jq -c --arg mode digest --arg scope "" --argjson maxscopes 7 -f "$HERE/inventory-digest.jq" "$f"; fi ;;
   view) [ -f "${1:-}/ckb.json" ] || die "usage: kbq.sh view <kb_dir> <view> [arg] (no ckb.json)"
     V="$HERE/../spec/v0.3"; V4="$HERE/../spec/v0.4"; art="$1/ckb.json"; arg="${3:-}"
+    case "${2:-}" in product|feature) jq -e '.ckb_version == "0.4"' "$art" >/dev/null || die "view $2 needs a v0.4 ckb.json (re-run /kb)" ;; esac
     case "${2:-}" in
       summary)    jq -c -L "$V" 'include "views"; ckb_view_summary' "$art" ;;
       commands)   jq -c -L "$V" --arg a "$arg" 'include "views"; ckb_view_commands($a)' "$art" ;;

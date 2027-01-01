@@ -142,6 +142,10 @@ ok "model_hint: several workspaces -> sonnet"              '[ "$(jq -r "[.scopes
 ok "model_hint: small single-workspace repo -> haiku"      '[ "$(jq -r "[.scopes[].model_hint] | unique | join(\",\")" "$T/d3.json")" = haiku ]'
 jq '.areas |= map(if .tier == "source" then .files = 150 else . end)' "$KBQ/ckb.draft.d/.inventory.json" > "$T/big.json"
 ok "model_hint: 150 source files -> sonnet"                '[ "$(jq -c --arg mode digest --arg scope "" --argjson maxscopes 1 -f "$ROOT/scripts/inventory-digest.jq" "$T/big.json" | jq -r ".scopes[0].model_hint")" = sonnet ]'
+dg(){ jq -c --arg mode digest --arg scope "" --argjson maxscopes 7 -f "$ROOT/scripts/inventory-digest.jq" | jq -r "[.scopes[].model_hint] | unique | join(\",\")"; }
+hint(){ jq -n "{workspaces: $2, buckets: {}, languages: [], areas: [range($1) | {area: \"a\\(.)\", path: \"a\\(.)\", files: 100, tier: \"source\"}]}" | dg; }
+ok "model_hint: total source counts, not per scope"        '[ "$(hint 2 "[]")" = sonnet ] && [ "$(hint 1 "[]")" = haiku ]'
+ok "model_hint: workspace members are summed"              '[ "$(hint 1 "[{members:[\"x\",\"y\"]}]")" = sonnet ] && [ "$(hint 1 "[{members:[\"x\"]}]")" = haiku ] && [ "$(hint 1 "[{members:[\"x\"]},{members:[\"y\"]}]")" = sonnet ]'
 echo "inventory runtime on fixture: $((t1 - t0))s (jq $(jq --version 2>&1))"
 echo "inventory tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

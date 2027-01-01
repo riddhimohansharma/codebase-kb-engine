@@ -16,14 +16,16 @@ def area_of($areas): . as $p
 def shallow: sort_by([(split("/") | length), .]);
 def digest:
   . as $i
-  | ((.workspaces | length) <= 1) as $small
+  # one hint for every scope, from the whole repo: splitting into scopes must not make a big repo look small
+  | (if ([.areas[] | select(.tier == "source") | .files] | add // 0) < 150 and ([.workspaces[] | .members | length] | add // 0) <= 1
+     then "haiku" else "sonnet" end) as $hint
   | {files_total, excluded_total,
      languages: (.languages | .[0:8]),
      workspaces: (.workspaces | map({tool, root, members: (.members | length)})),
      buckets: (.buckets | to_entries | map({key, value: {found: (.value | length), sniffed: (($i.sniffed[.key] // []) | length)}}) | from_entries),
      areas: {count: (.areas | length), by_tier: (.areas | group_by(.tier) | map({key: .[0].tier, value: (map(.files) | add)}) | from_entries)},
      scopes: (make_scopes(.max_scopes // $maxscopes) | map({scope, files, tiers, paths: .paths[0:6], more_paths: ((.paths | length) - 6 | if . > 0 then . else 0 end),
-       model_hint: (if $small and (.tiers.source // 0) < 150 then "haiku" else "sonnet" end)}))};
+       model_hint: $hint}))};
 def slice($scope):
   . as $i
   | if $scope == "inventory" then

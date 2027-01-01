@@ -3,7 +3,8 @@
 # quality and route accuracy vs ground truth. Results append to <out>/results.jsonl (one line per repo per run).
 # Usage: tools/bench.sh [--suite FILE] [--only a,b] [--model M] [--out DIR] [--baseline FILE] [--profile lite|full] [--dry-run]
 #        tools/bench.sh --compare NEW.jsonl BASE.jsonl     evaluate the regression gate only (no model runs)
-#   --baseline/--compare: exit 1 on regressions: status, route recall, cost, wall time, cache-hit rate. Thresholds (override via env):
+#   --baseline/--compare: exit 1 on regressions: status, route recall, cost, wall time, cache-hit rate,
+#   or a row with no baseline row of its profile. Thresholds (override via env):
 #     BENCH_RECALL_DROP=0.05  BENCH_COST_INC=1.2 (+20%)  BENCH_WALL_INC=1.25 (+25%)  BENCH_CACHE_DROP=10 (percentage points)
 #        tools/bench.sh --compare-profiles LITE.jsonl FULL.jsonl    light-mode gate only (no model runs)
 #   Per repo (latest row of that profile in each file): lite complete, cost <= 0.2x full, wall <= 0.5x full,
@@ -25,18 +26,24 @@ case "$profile" in lite) prompt="/codebase-kb-engine:kb --lite" ;; full) prompt=
 mkdir -p "$out"; ver="$(jq -r .version "$ROOT/.claude-plugin/plugin.json")"; run_id="$(date -u +%Y%m%dT%H%M%SZ)"
 TOOLS="Read,Grep,Glob,Bash,Write,Edit,Task,Agent,Skill,TodoWrite"
 # route key: METHOD + path with an optional leading /api removed and every {param} collapsed to {}
-gate(){ # gate <results.jsonl> <baseline.jsonl> <run id>: print regressions, exit 1 if any
+gate(){ # gate <results.jsonl> <baseline.jsonl> <run id>: print rows compared and regressions, exit 1 if any
   local reg
   reg="$(jq -s -r --arg run "$3" --slurpfile b "$2" --argjson rd "${BENCH_RECALL_DROP:-0.05}" --argjson ci "${BENCH_COST_INC:-1.2}" \
         --argjson wi "${BENCH_WALL_INC:-1.25}" --argjson cd "${BENCH_CACHE_DROP:-10}" '
     ($b | group_by([.repo, (.profile // "full")]) | map({key: (.[0] | "\(.repo) \(.profile // "full")"), value: (sort_by(.run) | last)}) | from_entries) as $base
-    | [.[] | select(.run == $run) | . as $n | $base["\($n.repo) \($n.profile // "full")"] as $o | select($o != null)
-       | (if $o.status == "complete" and $n.status != "complete" then "\($n.repo): status \($o.status) -> \($n.status)" else empty end),
+    | [.[] | select(.run == $run)] as $rows
+    | "\([$rows[] | select($base["\(.repo) \(.profile // "full")"] != null)] | length)",
+      ($rows[] | . as $n | $base["\($n.repo) \($n.profile // "full")"] as $o
+       | if $o == null then "\($n.repo): no \($n.profile // "full") baseline row" else
+         (if $o.status == "complete" and $n.status != "complete" then "\($n.repo): status \($o.status) -> \($n.status)" else empty end),
          (if ($o.route_accuracy.recall != null and $n.route_accuracy.recall != null and ($n.route_accuracy.recall < $o.route_accuracy.recall - $rd)) then "\($n.repo): recall \($o.route_accuracy.recall) -> \($n.route_accuracy.recall)" else empty end),
          (if ($o.cost_usd // 0) > 0 and ($n.cost_usd // 0) > ($o.cost_usd * $ci) then "\($n.repo): cost $\($o.cost_usd) -> $\($n.cost_usd)" else empty end),
          (if ($o.wall_s // 0) > 0 and ($n.wall_s // 0) > ($o.wall_s * $wi) then "\($n.repo): wall \($o.wall_s)s -> \($n.wall_s)s" else empty end),
-         (if ($o.tokens.cache_hit_pct != null and $n.tokens.cache_hit_pct != null and ($n.tokens.cache_hit_pct < $o.tokens.cache_hit_pct - $cd)) then "\($n.repo): cache hit \($o.tokens.cache_hit_pct)% -> \($n.tokens.cache_hit_pct)%" else empty end)] | .[]' "$1")"
-  if [ -n "$reg" ]; then echo; echo "REGRESSIONS vs baseline:"; printf '  %s\n' "$reg"; return 1; else echo; echo "no regressions vs baseline"; return 0; fi
+         (if ($o.tokens.cache_hit_pct != null and $n.tokens.cache_hit_pct != null and ($n.tokens.cache_hit_pct < $o.tokens.cache_hit_pct - $cd)) then "\($n.repo): cache hit \($o.tokens.cache_hit_pct)% -> \($n.tokens.cache_hit_pct)%" else empty end)
+       end)' "$1")" || { echo "cannot read results" >&2; return 2; }
+  printf '\nrows compared: %s\n' "${reg%%$'\n'*}"
+  case "$reg" in *$'\n'*) reg="${reg#*$'\n'}" ;; *) reg="" ;; esac
+  if [ -n "$reg" ]; then echo; echo "REGRESSIONS vs baseline:"; printf '%s\n' "$reg" | sed 's/^/  /'; return 1; else echo; echo "no regressions vs baseline"; return 0; fi
 }
 gate_profiles(){ # gate_profiles <lite.jsonl> <full.jsonl>: print regressions, exit 1 if any
   local reg

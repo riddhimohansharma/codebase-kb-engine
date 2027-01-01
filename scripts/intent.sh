@@ -23,19 +23,20 @@ if [ "${1:-}" = --propose ]; then
   fi
   [ -f "$2" ] || die "no such file: $2"
   jq -r '
-    def one: tostring | gsub("[\r\n]+"; " ") | sub("^[\\s#-]+"; "");
+    # a statement must survive the parser: no field separator, comment opener or list/heading marker
+    def one: tostring | gsub("[\r\n]+"; " ") | gsub("\\|"; "/") | gsub("<!--"; "") | sub("^[\\s*#-]+"; "");
     (.entities.capabilities // [] | sort_by(.key)) as $cs
     | (.entities.features // [] | sort_by(.key)) as $fs
-    | def bullet: "- [\(.key)] \(.statement // .name // .key | one)"
+    | def bullet: "- [\(.key)] \(.statement // .name // .key | one | .[0:300])"
         + (if .status then " | status: \(.status)" else "" end)
-        + (if .value then " | value: \(.value | one)" else "" end);
+        + (if .value then " | value: \(.value | one | .[0:200])" else "" end);
     (.portfolio // {}) as $p
     | ($p.product // (.repo.key // .repo.url // "product" | split("/") | last | ascii_downcase | gsub("[^a-z0-9.-]+"; "-"))) as $key
     | ["product: \($key)", "product_name: \($p.product_name // $key | one)"]
       + (if $p.business_unit then ["business_unit: \($p.business_unit)"] else [] end)
       + [$cs[] as $c
           | "", "## \($c.key): \($c.name // $c.key | one)",
-            (if $c.statement then ($c.statement | one) else empty end),
+            (if $c.statement then ($c.statement | one | .[0:300]) else empty end),
             ($fs[] | select(.capability == $c.id) | bullet)]
       + ([$fs[] | select(.capability as $x | all($cs[]; .id != $x)) | bullet]
           | if length > 0 then ["", "## unassigned: Unassigned"] + . else [] end)
@@ -61,19 +62,32 @@ parsed="$(jq -R -s --arg path "$rel" '
   def goodkey: test("^[a-z0-9][a-z0-9.-]*$");
   def title: split("-") | map(select(length > 0) | (.[0:1] | ascii_upcase) + .[1:]) | join(" ");
   def err($n; $m): .errors += ["\($path):\($n): \($m)"];
-  reduce (split("\n") | to_entries[]) as $l
-    ({portfolio: {}, capabilities: [], features: [], errors: [], cap: null, open: false, seen: false};
-     ($l.key + 1) as $n | ($l.value | trim) as $t
-     | if $t == "" or ($t | startswith("<!--")) then .
+  def limit($n; $what; $len; $max): if $len > $max then err($n; "\($what) longer than \($max) characters") else . end;
+  # drop <!-- --> spans, including ones open across lines; split, not index: jq 1.6 index counts bytes
+  def decomment($inc):
+    split(if $inc then "-->" else "<!--" end) as $p
+    | if ($p | length) < 2 then {s: (if $inc then "" else . end), inc: $inc}
+      else (if $inc then "-->" else "<!--" end) as $d
+        | ($p[1:] | join($d) | decomment($inc | not)) as $r
+        | {s: ((if $inc then "" else $p[0] end) + $r.s), inc: $r.inc}
+      end;
+  reduce (ltrimstr("\uFEFF") | split("\n") | to_entries[]) as $l
+    ({portfolio: {}, capabilities: [], features: [], errors: [], cap: null, open: false, seen: false, com: false, comline: 0};
+     ($l.key + 1) as $n | .com as $was | ($l.value | decomment($was)) as $d | ($d.s | trim) as $t
+     | .com = $d.inc | (if $d.inc and ($was | not) then .comline = $n else . end)
+     | if $t == "" then .
        elif ($t | test("^##(\\s|$)")) then
          .seen = true
          | ([$t | capture("^##\\s+(?<key>[^:]+):\\s*(?<name>.*)$")] | first) as $h
          | if $h == null then err($n; "heading is not \"## <key>: <Name>\"") | .cap = null | .open = false
            elif ($h.key | goodkey | not) then err($n; "bad capability key \"\($h.key)\"") | .cap = null | .open = false
-           elif any(.capabilities[]; .key == $h.key) then err($n; "duplicate capability key \"\($h.key)\"") | .cap = "capability:\($h.key)" | .open = false
-           else .cap = "capability:\($h.key)" | .open = true
-             | .capabilities += [{id: "capability:\($h.key)", key: $h.key, name: (if $h.name == "" then ($h.key | title) else $h.name end),
-                 source: "intent", confidence: "confirmed", provenance: [{path: $path, line: $n}]}]
+           else ($h.key | .[0:80]) as $k
+             | limit($n; "capability key"; $h.key | length; 80)
+             | if any(.capabilities[]; .key == $k) then err($n; "duplicate capability key \"\($k)\"") | .cap = "capability:\($k)" | .open = false
+               else .cap = "capability:\($k)" | .open = true
+                 | .capabilities += [{id: "capability:\($k)", key: $k, name: (if $h.name == "" then ($k | title) else $h.name end),
+                     source: "intent", confidence: "confirmed", provenance: [{path: $path, line: $n}]}]
+               end
            end
        elif ($t | test("^[-*]\\s")) then
          .open = false
@@ -81,26 +95,34 @@ parsed="$(jq -R -s --arg path "$rel" '
          | if .cap == null then err($n; "bullet before any capability")
            elif $b == null then err($n; "bullet is not \"- [feature-key] statement\"")
            elif ($b.key | goodkey | not) then err($n; "bad feature key \"\($b.key)\"")
-           elif any(.features[]; .key == $b.key) then err($n; "duplicate feature key \"\($b.key)\"")
+           elif any(.features[]; .key == ($b.key | .[0:80])) then err($n; "duplicate feature key \"\($b.key | .[0:80])\"")
            else
-             ([$b.rest | splits("\\s*\\|\\s*(?=(status|value):)")]) as $parts
-             | ([$parts[1:][] | capture("^(?<k>status|value):\\s*(?<v>.*)$") | select(.v != "") | {key: .k, value: .v}] | from_entries) as $kv
+             ([$b.rest | splits("\\s*\\|\\s*(?=(status|value):)"; "i")]) as $parts
+             | ([$parts[1:][] | capture("^(?<k>status|value):\\s*(?<v>.*)$"; "i") | select(.v != "")
+                 | (.k | ascii_downcase) as $k | {key: $k, value: (if $k == "status" then (.v | ascii_downcase) else .v end)}] | from_entries) as $kv
+             | ($b.key | .[0:80]) as $key | ($parts[0] // "" | trim) as $st
              | (if $kv.status != null and ($kv.status | IN("keep", "improve", "cut") | not)
                 then err($n; "bad status \"\($kv.status)\" (keep|improve|cut)") else . end)
+             | limit($n; "feature key"; $b.key | length; 80)
+             | limit($n; "statement"; $st | length; 300)
+             | limit($n; "value"; $kv.value // "" | length; 200)
              | .cap as $cap
-             | .features += [{id: "feature:\($b.key)", key: $b.key, name: ($b.key | title), capability: $cap, statement: ($parts[0] // "" | trim)}
+             | .features += [{id: "feature:\($key)", key: $key, name: ($key | title), capability: $cap, statement: ($st | .[0:300])}
                  + (if ($kv.status // "" | IN("keep", "improve", "cut")) then {status: $kv.status} else {} end)
-                 + (if $kv.value then {value: $kv.value} else {} end)
+                 + (if $kv.value then {value: ($kv.value | .[0:200])} else {} end)
                  + {source: "intent", confidence: "confirmed", provenance: [{path: $path, line: $n}]}]
            end
        elif (.seen | not) then
          ([$t | capture("^(?<k>product|product_name|business_unit):\\s*(?<v>.+)$")] | first) as $h
          | if $h == null then .
            elif $h.k != "product_name" and ($h.v | goodkey | not) then err($n; "bad \($h.k) key \"\($h.v)\"")
-           else .portfolio[$h.k] = $h.v end
-       elif .open then .capabilities[-1].statement = $t | .open = false
+           elif $h.k == "product_name" then .portfolio[$h.k] = $h.v
+           else limit($n; "\($h.k) key"; $h.v | length; 80) | .portfolio[$h.k] = ($h.v | .[0:80]) end
+       elif .open and ($t | startswith("#") | not) then
+         limit($n; "statement"; $t | length; 300) | .capabilities[-1].statement = ($t | .[0:300]) | .open = false
        else . end)
-  | del(.cap, .open, .seen)' "$ROOT/$rel")"
+  | (if .com then err(.comline; "unterminated <!-- comment") else . end)
+  | del(.cap, .open, .seen, .com, .comline)' "$ROOT/$rel")"
 
 if [ "$LINT" = 1 ]; then
   errors="$(printf '%s' "$parsed" | jq -r '.errors[]')"
