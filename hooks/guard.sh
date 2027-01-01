@@ -152,7 +152,7 @@ sc="$(printf '%s' "$cmd" \
 sc="$(printf '%s' "$sc" | sed -E 's/\|\|/;/g; s/&&/;/g; s/\|/;/g; s/&/;/g')"
 segs="$(printf '%s' "$sc" | tr ';' '\n')"
 all_plugin=1
-READ='^(ls|cat|head|tail|bat|less|more|grep|egrep|fgrep|rg|ag|find|fd|tree|wc|stat|file|du|df|pwd|echo|printf|true|:|test|\[|which|type|whoami|id|uname|hostname|date|sort|uniq|cut|tr|column|nl|tac|comm|diff|jq|yq|awk|sed|od|hexdump|strings|md5sum|sha256sum|shasum|cksum|basename|dirname|realpath|readlink|expr|seq|env|printenv|cd|pushd|popd|dirs|man|cloc|tokei|wait|sleep|for|while|if|case|read)$'
+READ='^(ls|cat|head|tail|bat|less|more|grep|egrep|fgrep|rg|ag|find|fd|tree|wc|stat|file|du|df|pwd|echo|printf|true|:|test|\[|which|type|whoami|id|uname|hostname|date|sort|uniq|cut|tr|column|nl|tac|comm|diff|jq|yq|awk|sed|od|hexdump|strings|md5sum|sha256sum|shasum|cksum|basename|dirname|realpath|readlink|expr|seq|env|printenv|cd|pushd|popd|dirs|man|cloc|tokei|wait|sleep|for|while|if|case|read|done|fi|esac|until|select|\})$'
 while IFS= read -r seg; do
   seg="$(printf '%s' "$seg" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
   [ -z "$seg" ] && continue
@@ -161,10 +161,17 @@ while IFS= read -r seg; do
     h="$(printf '%s' "$seg" | awk '{print $1}')"
     case "$h" in
       sudo|env|time|nohup|command|builtin|exec|do|then|else|elif|"{"|"("|"!")
-        seg="$(printf '%s' "$seg" | sed -E 's/^[^[:space:]]+[[:space:]]+//')" ;;
+        nseg="$(printf '%s' "$seg" | sed -E 's/^[^[:space:]]+[[:space:]]+//')"
+        [ "$nseg" = "$seg" ] && { seg=""; break; }   # lone prefix word: nothing runs (the strip made no progress; was an endless loop)
+        seg="$nseg" ;;
       *)
         if printf '%s' "$h" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*='; then
-          seg="$(printf '%s' "$seg" | sed -E 's/^[^[:space:]]+[[:space:]]+//')"
+          nseg="$(printf '%s' "$seg" | sed -E 's/^[^[:space:]]+[[:space:]]+//')"
+          if [ "$nseg" = "$seg" ]; then   # bare VAR=val segment (no command): harmless unless it substitutes a command
+            case "$seg" in *'$('*|*'`'*) break ;; esac   # keep it: judged (and blocked) as an unknown head below
+            seg=""; break
+          fi
+          seg="$nseg"
         else break; fi ;;
     esac
     [ -z "$seg" ] && break

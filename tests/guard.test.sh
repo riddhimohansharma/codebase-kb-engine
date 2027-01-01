@@ -31,6 +31,12 @@ prompt s2 "/codebase-kb-engine:kb-validate x"; payload s2 Bash command "touch $R
 payload s3 Bash command "$ROOT/scripts/validate.sh $KB/ckb.json" | expect allow "plugin script allowed"
 payload s3 Write file_path "$REPO/src/a.ts" | expect block "plugin script invocation arms session"
 payload s4 Bash command "KB_DIR=$KB \"$ROOT/scripts/resolve-kb.sh\" $REPO" | expect allow "quoted script with VAR= prefix allowed"
+# a segment that is only VAR=val (no command) or a lone prefix word used to loop forever in the strip loop
+payload s4 Bash command "B=$REPO/src; cat \$B/a.ts" | expect allow "bare VAR=val segment then read (no hang)"
+payload s4 Bash command "B=$REPO" | expect allow "lone VAR=val segment (no hang)"
+payload s4 Bash command "for f in a b; do echo \$f; done" | expect allow "for/do/done loop of reads"
+payload s4 Bash command "B=\$(touch $REPO/x)" | expect block "VAR=\$(cmd) substitution still blocked"
+payload s4 Bash command "X=1; touch $REPO/y" | expect block "write after bare assignment still blocked"
 payload s4 Write file_path "$REPO/src/a.ts" | expect block "...and arms"
 prompt s6 "/kb-agent-context"; payload s6 Write file_path "$REPO/src/a.ts" | expect block "/kb-agent-context arms session"
 prompt s6b "/codebase-kb-engine:kb-agent-context ."; payload s6b Bash command "touch $REPO/x" | expect block "namespaced /kb-agent-context arms"
