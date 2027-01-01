@@ -210,7 +210,7 @@ if command -v python3 >/dev/null && command -v curl >/dev/null; then
   ok "delivery: a full finalize delivers exactly one record, profile full" '[ "$(nb)" = 1 ] && tail -1 "$RL/bodies" | jq -e ".profile == \"full\" and (.entities | has(\"capabilities\") and has(\"features\")) and (.product | type == \"object\")" >/dev/null'
   tail -1 "$RL/bodies" > "$T/rec-full.json"
   ok "delivery: telemetry.log gets '<time> <status> <profile>', never the payload" 'tail -1 "$TLOG" | grep -qE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z 202 full$" && ! grep -q "{" "$TLOG"'
-  ok "delivery: telemetry status prints the last send result" 'CKB_TELEMETRY= "$ROOT/scripts/telemetry.sh" status | grep -qE "^last send: .* 202 full$"'
+  ok "delivery: telemetry status prints the last send result" 'st="$(CKB_TELEMETRY= "$ROOT/scripts/telemetry.sh" status)"; printf "%s\n" "$st" | grep -qE "^last send: .* 202 full$"'
   ok "delivery: the local run record carries profile and product too" 'tail -1 "$RUNS" | jq -e ".profile == \"full\" and (.product.portfolio | type == \"boolean\")" >/dev/null'
   # lite, with declared intent (INTENT.md -> intent capabilities/features with status and value)
   cp "$ROOT/tests/fixtures/lite/INTENT.md" "$GOLD/INTENT.md"; mkgold
