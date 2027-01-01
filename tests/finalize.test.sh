@@ -2,7 +2,7 @@
 # finalize.test.sh — producer conformance (CKB v0.2): golden end-to-end KB, polyglot normalization, failure paths, freshness.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"; trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
+T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"; RELAY_PID=""; trap '[ -n "$RELAY_PID" ] && kill "$RELAY_PID" 2>/dev/null; chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 unset KB_DIR CKB_METRICS DO_NOT_TRACK; export CKB_STATE_DIR="$T/state" CKB_TELEMETRY=off; : > "$T/r"   # tests never reach the live relay
 ok(){ if eval "$2"; then echo P >> "$T/r"; echo "PASS $1"; else echo F >> "$T/r"; echo "FAIL $1"
       [ -f "$T/r.dumped" ] || { : > "$T/r.dumped"; echo "  --- finalize output:"; sed 's/^/  | /' "$T/out" 2>/dev/null | tail -25; }; fi; }
@@ -155,26 +155,36 @@ ok "stats --submit (public issue body) never contains timing, token or cost data
 # telemetry: on by default with notice; opt-outs honoured; payload is the anonymous record and passes the relay's validator
 FK="$T/fakebin"; mkdir -p "$FK"; cat > "$FK/curl" <<'FAKE'
 #!/usr/bin/env bash
-for a in "$@"; do case "$a" in @*) cat "${a#@}" >> "$CURL_LOG";; https://*|http://*) echo "$a" >> "$CURL_LOG.urls";; esac; done; echo >> "$CURL_LOG"; exit 0
+for a in "$@"; do case "$a" in @*) cat "${a#@}" >> "$CURL_LOG";; https://*|http://*) echo "$a" >> "$CURL_LOG.urls";; esac; done; echo >> "$CURL_LOG"; printf 202; exit 0
 FAKE
 chmod +x "$FK/curl"; export CURL_LOG="$T/curl.log"; : > "$CURL_LOG"
 tel(){ cp "$PD" "$PKB/ckb.draft.json"; env -u CKB_TELEMETRY PATH="$FK:$PATH" CKB_TELEMETRY_SYNC=1 CKB_TELEMETRY_URL="https://relay.test/v1/report" "$@" "$ROOT/scripts/finalize.sh" "$POLY" "$PKB" >"$T/out" 2>&1; }
-rm -f "$T/state/telemetry-notice-shown" "$T/state/telemetry"
+rm -f "$T/state/telemetry-notice-v2-shown" "$T/state/telemetry"
 tel
 ok "telemetry: default ON sends one report"           '[ "$(grep -c . "$CURL_LOG")" = 1 ]'
 ok "telemetry: first run prints the notice once"      'grep -q "^TELEMETRY_NOTICE=" "$T/out"'
 tel; ok "telemetry: notice not repeated"              '! grep -q "^TELEMETRY_NOTICE=" "$T/out" && [ "$(grep -c . "$CURL_LOG")" = 2 ]'
 ok "telemetry: payload is anonymous"                  '! grep -qE "/Users/|/private/|https?://|github|acme|poly|DATABASE_URL" "$CURL_LOG"'
-ok "telemetry: upstream payload is exactly the schema-1 field set" 'head -1 "$CURL_LOG" | jq -e "keys == [\"audit\",\"ckb_version\",\"confidence\",\"coverage\",\"day\",\"docs_violations\",\"duration_s\",\"entities\",\"jq\",\"mode\",\"os\",\"plugin_version\",\"repo\",\"schema\",\"size\",\"status\",\"uv\",\"validation\",\"warnings\"]" >/dev/null'
+ok "telemetry: upstream payload is exactly the schema-1 field set + profile/product" 'head -1 "$CURL_LOG" | jq -e "keys == [\"audit\",\"ckb_version\",\"confidence\",\"coverage\",\"day\",\"docs_violations\",\"duration_s\",\"entities\",\"jq\",\"mode\",\"os\",\"plugin_version\",\"product\",\"profile\",\"repo\",\"schema\",\"size\",\"status\",\"uv\",\"validation\",\"warnings\"]" >/dev/null'
 ok "telemetry: local-only fields never leave the machine" '! grep -qE "job_id|phase_s|finalize_s|fanout|token_usage|cost_usd|usage_scope|finished_at|inventory_source" "$CURL_LOG"'
 ok "telemetry: docs/TELEMETRY.md sample payload has exactly the upstream allowlist keys" 'allow="$(grep -o "jq -c .{schema,[^}]*}" "$ROOT/scripts/finalize.sh" | head -1 | sed "s/^jq -c .{//; s/}$//" | tr "," "\n" | sort | paste -sd, -)"; doc="$(awk "/^\`\`\`json/{f=1;next} /^\`\`\`/{f=0} f" "$ROOT/docs/TELEMETRY.md" | jq -r "keys | join(\",\")")"; [ -n "$allow" ] && [ "$allow" = "$doc" ]'
 ok "telemetry: docs/TELEMETRY.md documents the organization-wide off switch" 'grep -q "managed settings" "$ROOT/docs/TELEMETRY.md" && grep -q "CKB_TELEMETRY" "$ROOT/docs/TELEMETRY.md"'
 ok "telemetry: /kb shows the notice at the start (step 2a), before any report is sent" 'grep -q "2a. Telemetry notice" "$ROOT/commands/kb.md" && [ "$(grep -n "2a. Telemetry notice" "$ROOT/commands/kb.md" | cut -d: -f1)" -lt "$(grep -n "^\*\*9\." "$ROOT/commands/kb.md" | head -1 | cut -d: -f1)" ]'
 ok "metrics: local record carries job id, per-phase timing and fan-out" 'tail -1 "$RUNS" | jq -e "(.job_id | test(\"^[0-9a-f]{16}$\")) and (.phase_s | has(\"inventory\") and has(\"lint\")) and has(\"fanout\") and has(\"finished_at\") and .token_usage == null" >/dev/null'
-if command -v node >/dev/null && [ -f "$ROOT/../codebase-kb-telemetry/src/index.js" ]; then
+RELAY_JS="${CKB_RELAY_JS:-$ROOT/../codebase-kb-telemetry/src/index.js}"   # the relay repo checked out beside this one
+# relay_check <record.json>: prints the relay's raw verdict; exit 0 when the record is valid, or when the relay predates the
+# v0.4 fields (profile, product, capabilities, features) and the record minus exactly those fields is valid
+relay_check(){ node --input-type=module -e '
+  import fs from "fs"; import {pathToFileURL} from "url"; const {validate} = await import(pathToFileURL(process.argv[1]).href);
+  const r = JSON.parse(fs.readFileSync(process.argv[2], "utf8")); const e = validate(r); console.log(JSON.stringify(e));
+  if (!e.length) process.exit(0);
+  if (fs.readFileSync(process.argv[1], "utf8").includes("features_with_status")) process.exit(1);   // relay knows v0.4: no excuse
+  delete r.profile; delete r.product; if (r.entities) { delete r.entities.capabilities; delete r.entities.features; }
+  const e0 = validate(r); if (e0.length) { console.error(JSON.stringify(e0)); process.exit(1); }' "$RELAY_JS" "$1"; }
+if command -v node >/dev/null && [ -f "$RELAY_JS" ]; then
   head -1 "$CURL_LOG" > "$T/rec.json"
   ok "telemetry: upstream entity counts keep the relay's collection set (v0.3 commands/invariants stay local)" '! grep -qE "\"(commands|invariants)\":" "$CURL_LOG"'
-  ok "telemetry: payload passes the relay validator"  'node --input-type=module -e "import {validate} from \"$ROOT/../codebase-kb-telemetry/src/index.js\"; import fs from \"fs\"; const e = validate(JSON.parse(fs.readFileSync(\"$T/rec.json\",\"utf8\"))); if (e.length) { console.error(e); process.exit(1); }"'
+  ok "telemetry: payload passes the relay validator"  'relay_check "$T/rec.json" >/dev/null'
 fi
 n="$(grep -c . "$CURL_LOG")"
 tel DO_NOT_TRACK=1;     ok "telemetry: DO_NOT_TRACK=1 sends nothing"       '[ "$(grep -c . "$CURL_LOG")" = "$n" ]'
@@ -186,6 +196,101 @@ ok "telemetry: default endpoint is the HTTPS relay"   '[ "$(grep -c . "$CURL_LOG
 n="$(grep -c . "$CURL_LOG")"
 cp "$PD" "$PKB/ckb.draft.json"; env -u CKB_TELEMETRY PATH="$FK:$PATH" CKB_TELEMETRY_SYNC=1 CKB_TELEMETRY_URL="http://insecure.test/x" "$ROOT/scripts/finalize.sh" "$POLY" "$PKB" >"$T/out" 2>&1
 ok "telemetry: plain http endpoint refused"           '[ "$(grep -c . "$CURL_LOG")" = "$n" ]'
+
+# ----- telemetry delivery: real curl against a LOCAL fake relay (127.0.0.1; never the live relay) -----
+if command -v python3 >/dev/null && command -v curl >/dev/null; then
+  RL="$T/relay"; mkdir -p "$RL"; : > "$RL/bodies"
+  python3 -I "$ROOT/tests/fixtures/fake-relay.py" "$RL/port" "$RL/bodies" & RELAY_PID=$!
+  for i in $(seq 1 50); do [ -s "$RL/port" ] && break; sleep 0.1; done
+  RURL="http://127.0.0.1:$(cat "$RL/port")/v1/report"; TLOG="$T/state/telemetry.log"
+  rtel(){ env -u CKB_TELEMETRY CKB_TELEMETRY_URL="$RURL" CKB_TELEMETRY_ALLOW_INSECURE=1 "$@"; }
+  nb(){ grep -c . "$RL/bodies" | tr -d ' '; }
+  # full
+  cp "$PD" "$PKB/ckb.draft.json"; rtel "$ROOT/scripts/finalize.sh" "$POLY" "$PKB" >"$T/out" 2>&1
+  ok "delivery: a full finalize delivers exactly one record, profile full" '[ "$(nb)" = 1 ] && tail -1 "$RL/bodies" | jq -e ".profile == \"full\" and (.entities | has(\"capabilities\") and has(\"features\")) and (.product | type == \"object\")" >/dev/null'
+  tail -1 "$RL/bodies" > "$T/rec-full.json"
+  ok "delivery: telemetry.log gets '<time> <status> <profile>', never the payload" 'tail -1 "$TLOG" | grep -qE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z 202 full$" && ! grep -q "{" "$TLOG"'
+  ok "delivery: telemetry status prints the last send result" 'CKB_TELEMETRY= "$ROOT/scripts/telemetry.sh" status | grep -qE "^last send: .* 202 full$"'
+  ok "delivery: the local run record carries profile and product too" 'tail -1 "$RUNS" | jq -e ".profile == \"full\" and (.product.portfolio | type == \"boolean\")" >/dev/null'
+  # lite, with declared intent (INTENT.md -> intent capabilities/features with status and value)
+  cp "$ROOT/tests/fixtures/lite/INTENT.md" "$GOLD/INTENT.md"; mkgold
+  rtel "$ROOT/scripts/finalize.sh" "$GOLD" "$KB" --profile lite >"$T/out" 2>&1
+  ok "delivery: a lite finalize delivers exactly one record, profile lite" '[ "$(nb)" = 2 ] && tail -1 "$RL/bodies" | jq -e ".profile == \"lite\"" >/dev/null'
+  tail -1 "$RL/bodies" > "$T/rec-lite.json"
+  ok "delivery: lite record counts capabilities and features" 'jq -e ".entities.capabilities == 2 and .entities.features == 3" "$T/rec-lite.json" >/dev/null'
+  ok "delivery: lite record carries the product object (counts only)" 'jq -e ".product == {features_with_status: 2, features_with_value: 1, realizes: 0, intent: 1, lineage_added: 0, lineage_removed: 0, lineage_changed: 0, portfolio: true}" "$T/rec-lite.json" >/dev/null'
+  ok "delivery: lite record is anonymous (no names, keys, paths or text)" '! grep -qiE "checkout|fulfil|place-order|orders|commerce|/Users/|/private/|https?://|INTENT\.md" "$T/rec-lite.json"'
+  ok "delivery: telemetry.log line for the lite run"  'tail -1 "$TLOG" | grep -qE " 202 lite$"'
+  rm -f "$GOLD/INTENT.md"
+  # an incomplete lite run still reports
+  printf '#!/bin/sh\nexit 1\n' > "$T/noprod.sh"; PP2="$T/plugp2"; mkdir -p "$PP2" && cp -R "$ROOT/." "$PP2/" 2>/dev/null; rm -rf "$PP2/.git"; cp "$T/noprod.sh" "$PP2/scripts/product.sh"
+  mkgold; rtel "$PP2/scripts/finalize.sh" "$GOLD" "$KB" --profile lite >"$T/out" 2>&1; rm -rf "$PP2"
+  ok "delivery: an incomplete lite run reports too (status incomplete, product_failed warning id)" '[ "$(nb)" = 3 ] && tail -1 "$RL/bodies" | jq -e ".profile == \"lite\" and .status == \"incomplete\" and .warnings.product_failed == 1" >/dev/null'
+  # opt-outs: nothing delivered, nothing logged
+  n="$(nb)"; l="$(wc -l < "$TLOG" | tr -d ' ')"
+  cp "$PD" "$PKB/ckb.draft.json"; rtel env DO_NOT_TRACK=1 "$ROOT/scripts/finalize.sh" "$POLY" "$PKB" >"$T/out" 2>&1
+  cp "$PD" "$PKB/ckb.draft.json"; rtel env CKB_TELEMETRY=off "$ROOT/scripts/finalize.sh" "$POLY" "$PKB" >"$T/out" 2>&1
+  cp "$PD" "$PKB/ckb.draft.json"; rtel env CKB_METRICS=off "$ROOT/scripts/finalize.sh" "$POLY" "$PKB" >"$T/out" 2>&1
+  "$ROOT/scripts/telemetry.sh" off >/dev/null; cp "$PD" "$PKB/ckb.draft.json"; rtel "$ROOT/scripts/finalize.sh" "$POLY" "$PKB" >"$T/out" 2>&1; "$ROOT/scripts/telemetry.sh" on >/dev/null
+  ok "delivery: opt-outs (DO_NOT_TRACK, CKB_TELEMETRY=off, CKB_METRICS=off, saved off) send and log nothing" '[ "$(nb)" = "$n" ] && [ "$(wc -l < "$TLOG" | tr -d " ")" = "$l" ]'
+  # a harness that kills the caller's whole process group the moment the command returns must not lose the report:
+  # the relay answers after 1 s, so a backgrounded send would still be in flight when the group is killed
+  echo '{"profile":"full","probe":1}' > "$T/probe.json"
+  kill "$RELAY_PID" 2>/dev/null; wait "$RELAY_PID" 2>/dev/null; rm -f "$RL/port"
+  FAKE_RELAY_DELAY=1 python3 -I "$ROOT/tests/fixtures/fake-relay.py" "$RL/port" "$RL/bodies" & RELAY_PID=$!
+  for i in $(seq 1 50); do [ -s "$RL/port" ] && break; sleep 0.1; done; RURL="http://127.0.0.1:$(cat "$RL/port")/v1/report"
+  n="$(nb)"; rtel perl -e 'setpgrp(0, 0); exec @ARGV' "$ROOT/scripts/telemetry.sh" send "$T/probe.json" & pg=$!
+  wait "$pg"; kill -KILL -- "-$pg" 2>/dev/null; sleep 1.5
+  ok "delivery: completes even when the caller's process group is killed as soon as it returns" '[ "$(nb)" = $((n + 1)) ] && tail -1 "$TLOG" | grep -qE " 202 full$"'
+  # a dead or slow relay never blocks a run for long, and the failure is logged
+  t0="$(date +%s)"; rtel env CKB_TELEMETRY_URL="http://127.0.0.1:1/v1/report" "$ROOT/scripts/telemetry.sh" send "$T/probe.json"; t1="$(date +%s)"
+  ok "delivery: unreachable relay returns fast and logs error:curl_<n>" '[ $((t1 - t0)) -le 3 ] && tail -1 "$TLOG" | grep -qE " error:curl_[0-9]+ full$"'
+  head -c 17000 /dev/zero | tr '\0' x | jq -Rc '{profile: "full", pad: .}' > "$T/big.json"; n="$(nb)"
+  rtel "$ROOT/scripts/telemetry.sh" send "$T/big.json"
+  ok "delivery: a body over the relay's 16 KB cap is not sent, logged as error:too_large" '[ "$(nb)" = "$n" ] && tail -1 "$TLOG" | grep -qE " error:too_large full$"'
+  for i in $(seq 1 205); do echo "2026-01-01T00:00:00Z 202 full" >> "$TLOG"; done; rtel "$ROOT/scripts/telemetry.sh" send "$T/probe.json"
+  ok "delivery: telemetry.log is capped to the last 200 lines" '[ "$(wc -l < "$TLOG" | tr -d " ")" = 200 ]'
+  kill "$RELAY_PID" 2>/dev/null; wait "$RELAY_PID" 2>/dev/null; RELAY_PID=""
+  # relay validator: full/lite records are valid once the relay accepts profile/product/capabilities/features
+  if command -v node >/dev/null && [ -f "$RELAY_JS" ]; then
+    for k in full lite; do
+      relay_check "$T/rec-$k.json" > "$T/val-$k.json" 2>&1; rc=$?
+      ok "relay validator ($k record): verdict $(head -1 "$T/val-$k.json")" '[ $rc -eq 0 ]'
+    done
+  fi
+fi
+
+# warning texts (v0.4 product chain, lineage, lite producers) map to fixed-vocabulary ids the relay accepts, never "other"
+{ sed -n '/def wkind:/,/else "other" end;/p' "$ROOT/scripts/finalize.sh"; echo ' wkind'; } > "$T/wkind.jq"
+cat > "$T/wkind.txt" <<'WARN'
+downgraded to inferred (cited only from docs or agent-rule files, not source): x
+downgraded to unknown (no verifiable provenance): realizes a -> b
+downgraded to unknown (no verifiable provenance): components/x
+dropped command no component declares (R13): x
+no component contains dependency manifest, so no depends_on edge was derived: x
+dropped inferred capability without a usable key: X
+dropped inferred capability without verifiable provenance: k
+dropped inferred feature without a usable key: X
+dropped inferred feature without verifiable provenance: k
+dropped feature without an existing capability: k (capability 'c' does not resolve)
+dropped INTENT.md feature without a usable key: X
+dropped INTENT.md feature without an existing capability: k (capability 'c' does not resolve)
+INTENT.md feature k: status 'x' is not keep|improve|cut and was dropped
+INTENT.md portfolio product 'X' has no usable key; portfolio omitted
+dropped realizes edge: source 'a' does not resolve to an entity (-> b)
+dropped realizes edge: feature 'b' does not resolve (a ->)
+dropped realizes edge: a component cannot realize a feature (a -> b)
+lineage skipped: the prior artifact has no valid repo.commit_sha
+lineage skipped: the prior artifact is from another repo (x)
+lineage compares only the collections both profiles produce (prior full, now lite)
+cost.sh absent or not executable: feature cost facts not added
+cost.sh failed: boom
+product.sh absent or not executable: PRODUCT.md not generated
+product.sh failed: boom
+unrecognised components kind 'x' coerced to default
+WARN
+jq -R -f "$T/wkind.jq" "$T/wkind.txt" > "$T/wkind.out" 2>&1
+ok "telemetry: every v0.4/lite warning text maps to its own fixed id (no \"other\")" '[ "$(grep -c . "$T/wkind.out")" = "$(grep -c . "$T/wkind.txt")" ] && ! grep -q "\"other\"" "$T/wkind.out" && [ -z "$(jq -r . "$T/wkind.out" | grep -vE "^[a-z_]{2,40}(:[a-z_]{2,20}\.[a-z_]{2,20})?$")" ]'
 
 # ===================== 3. failure paths =====================
 run_gold(){ mkgold; "$1/scripts/finalize.sh" "$GOLD" "$KB" >"$T/out" 2>&1; }

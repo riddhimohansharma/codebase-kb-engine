@@ -4,26 +4,26 @@ Telemetry is **on by default**: each `/kb` run shares one anonymous report with 
 
 ## The exact payload
 
-One JSON object per run. This is a real report from a test run; every field is listed, and nothing else is sent. The `repo` value is a salted hash whose salt never leaves your machine.
+One JSON object per run. This is a real report from a test `/kb-lite` run; every field is listed, and nothing else is sent. `profile` is `lite` or `full`; `product` holds only counts and one yes/no (features with a declared status or value, `realizes` edges, whether INTENT.md was used, lineage added/removed/changed, whether a portfolio is declared) and is left out when the run produced no artifact. The `repo` value is a salted hash whose salt never leaves your machine.
 
 ```json
 {
   "schema": 1,
-  "day": "2026-10-15",
-  "plugin_version": "0.10.0",
-  "ckb_version": "0.2",
+  "day": "2027-01-01",
+  "plugin_version": "0.14.0",
+  "ckb_version": "0.4",
   "mode": "local",
-  "status": "incomplete",
-  "repo": "a2fb634f4959",
+  "status": "complete",
+  "repo": "a3a10a37ae46",
   "duration_s": 2,
   "os": "darwin",
-  "jq": "jq-1.8.2",
+  "jq": "jq-1.6",
   "uv": true,
   "size": "<100",
   "coverage": {
     "manifests": {
-      "found": 12,
-      "cited": 12
+      "found": 2,
+      "cited": 2
     },
     "lockfiles": {
       "found": 0,
@@ -42,16 +42,16 @@ One JSON object per run. This is a real report from a test run; every field is l
       "cited": 0
     },
     "migrations": {
-      "found": 0,
-      "cited": 0
+      "found": 1,
+      "cited": 1
     },
     "iac": {
-      "found": 1,
-      "cited": 1
+      "found": 2,
+      "cited": 2
     },
     "ci": {
-      "found": 1,
-      "cited": 1
+      "found": 0,
+      "cited": 0
     },
     "config": {
       "found": 0,
@@ -63,36 +63,48 @@ One JSON object per run. This is a real report from a test run; every field is l
     }
   },
   "entities": {
-    "components": 1,
-    "interfaces": 17,
-    "dependencies": 14,
-    "datastores": 2,
-    "artifacts": 2,
+    "capabilities": 2,
+    "features": 3,
+    "components": 2,
+    "interfaces": 3,
+    "dependencies": 2,
+    "datastores": 1,
+    "business_rules": 2,
+    "workflows": 2,
+    "artifacts": 1,
     "services": 1,
-    "config_keys": 2,
+    "config_keys": 3,
     "external_services": 1,
     "api_specs": 1,
-    "relations": 10
+    "relations": 8
   },
   "confidence": {
-    "confirmed": 51,
-    "inferred": 0,
-    "unknown": 0,
-    "overall": "confirmed"
+    "confirmed": 25,
+    "inferred": 6,
+    "unknown": 1,
+    "overall": "inferred"
   },
   "validation": {
     "structural": "pass",
     "semantic": "pass",
     "rules_failed": []
   },
-  "docs_violations": {
-    "parity": 11
-  },
+  "docs_violations": {},
   "warnings": {
-    "config_value_dropped": 1,
-    "relation_not_allowed": 1
+    "dependency_no_component": 2
   },
-  "audit": null
+  "audit": null,
+  "profile": "lite",
+  "product": {
+    "features_with_status": 2,
+    "features_with_value": 1,
+    "realizes": 0,
+    "intent": 1,
+    "lineage_added": 0,
+    "lineage_removed": 0,
+    "lineage_changed": 0,
+    "portfolio": true
+  }
 }
 ```
 
@@ -107,4 +119,4 @@ One JSON object per run. This is a real report from a test run; every field is l
 | Nothing recorded at all, not even locally | `CKB_METRICS=off` |
 | **Every developer in an organization** | Set `CKB_TELEMETRY` to `off` in the `env` block of Claude Code's managed settings (for example `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `/etc/claude-code/managed-settings.json` on Linux): `{ "env": { "CKB_TELEMETRY": "off" } }`. Managed settings take precedence over user settings. |
 
-`codebase-kb-engine telemetry status` shows the current state and the endpoint. Reports go over HTTPS to a relay that validates them against a strict allowlist and keeps no IP addresses.
+`codebase-kb-engine telemetry status` shows the current state, the endpoint and the last send result. Each send waits at most 4 seconds; its outcome (time, HTTP status or error, profile; never the payload) is appended to `telemetry.log` in the state directory, which keeps the last 200 lines. Reports go over HTTPS to a relay that validates them against a strict allowlist and keeps no IP addresses.

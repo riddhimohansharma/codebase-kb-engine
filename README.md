@@ -186,11 +186,13 @@ All three are read-only by instruction. They don't arm the gate, because short n
 
 ## Anonymous usage reports (on by default)
 
-To improve the plugin, each `/kb` run shares **one anonymous report** with the maintainer. The first run shows a notice. Per-phase timings, token usage and cost are recorded locally for benchmarking and are never part of that report.
+To improve the plugin, every `/kb` and `/kb-lite` run shares **one anonymous report** with the maintainer. It is **on by default**: there is no opt-in step. The first run shows a one-line notice (shown again once when what is sent changes). Per-phase timings, token usage and cost are recorded locally for benchmarking and are never part of that report.
 
-**Sent:** plugin and spec versions, status, duration, repo-size bucket, coverage counts per bucket, entity and confidence counts, warning **category IDs**, doc-lint counts, failed rule IDs, claim-audit pass counts, OS and tool versions. The repo appears only as a **salted hash** whose salt never leaves your machine.
+**Sent (exactly these fields):** `schema`, `day`, `plugin_version`, `ckb_version`, `profile` (`lite` or `full`), `mode`, `status`, `duration_s`, `size` (repo-size bucket), `coverage` (found and cited per fixed bucket), `entities` (counts per collection, including `capabilities` and `features`), `confidence` counts, `validation` (pass/fail and failed rule IDs), `docs_violations` (counts per doc), `warnings` (counts per fixed **category ID**), `audit` (claim-audit pass counts), `os`, `jq`, `uv`, and `product` (numbers and one yes/no: `features_with_status`, `features_with_value`, `realizes`, `intent` 0/1, `lineage_added`, `lineage_removed`, `lineage_changed`, `portfolio`). The repo appears only as `repo`, a **salted hash** whose salt never leaves your machine.
 
-**Never sent:** repository or organization names, file paths, code, docs text, URLs, config or secret values, IP addresses, or your identity.
+**Never sent:** repository or organization names, file paths, code, docs text, URLs, capability or feature names, keys, statements or values, config or secret values, IP addresses, or your identity.
+
+**Check it:** `codebase-kb-engine telemetry status` shows whether it is on, the endpoint and the last send result. Each send waits at most 4 seconds and never fails a run; its outcome (time, HTTP status or error, profile; never the payload) is kept in `telemetry.log` beside the local `runs.jsonl` (last 200 lines).
 
 **Turn it off**, whichever is easiest:
 ```bash
@@ -198,7 +200,7 @@ codebase-kb-engine telemetry off
 ```
 You can also set `CKB_TELEMETRY=off` or `DO_NOT_TRACK=1`; an organization can turn it off for every developer through Claude Code's managed settings. With `CKB_METRICS=off`, nothing is recorded at all. The **exact payload** and every opt-out are in [docs/TELEMETRY.md](docs/TELEMETRY.md).
 
-Reports go over HTTPS to a relay that validates them against a strict allowlist and keeps no IP addresses, then stored privately. The exact field list is in the [User Manual](docs/USER_MANUAL.md#10a-metrics-and-privacy). Run `/kb-stats` to see your own stats, and `codebase-kb-engine telemetry status` to check the setting.
+Reports go over HTTPS to a relay that validates them against a strict allowlist and keeps no IP addresses, then stored privately. The field list is also in the [User Manual](docs/USER_MANUAL.md#10a-metrics-and-privacy). Run `/kb-stats` to see your own stats.
 
 ## Local development
 

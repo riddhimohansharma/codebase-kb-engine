@@ -311,19 +311,50 @@ if [ "${CKB_METRICS:-on}" != off ]; then
     rid="$(printf '%s|%s' "$(cat "$sdir/salt" 2>/dev/null)" "$url" | shasum -a 256 | cut -c1-12)"
     t0="$(date -j -u -f %Y-%m-%dT%H:%M:%SZ "${started:-$now}" +%s 2>/dev/null || date -u -d "${started:-$now}" +%s 2>/dev/null || echo 0)"
     t1="$(date -u +%s)"; dur=$(( t0 > 0 ? t1 - t0 : -1 ))
-    jq -c -n --arg ver "$gen_ver" --arg mode "$mode" --arg status "$status" --arg rid "$rid" --argjson dur "$dur" \
-       --arg os "$(uname -s | tr 'A-Z' 'a-z')" --arg jqv "$(jq --version 2>/dev/null)" --arg uv "$(command -v uvx >/dev/null && echo yes || echo no)" \
-       --arg audit "$audit" --arg day "$(date -u +%Y-%m-%d)" --arg job "$job_id" --arg fin "$now" --slurpfile m "$kb/manifest.json" '
+    # the artifact this run produced (accepted or rejected) feeds the v0.4 product counts; none -> no product object
+    artf=/dev/null; [ -f "$art" ] && jq -e 'type == "object"' "$art" >/dev/null 2>&1 && artf="$art"
+    run_f="$tmpd/run.json"
+    telemetry_notice="$("$ROOT/scripts/telemetry.sh" notice 2>/dev/null)"   # the notice precedes the first report
+    if jq -c -n --arg ver "$gen_ver" --arg mode "$mode" --arg status "$status" --arg rid "$rid" --argjson dur "$dur" --arg profile "$profile" \
+       --arg os "$(uname -s | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9_].*//' | cut -c1-16)" --arg jqv "$(jq --version 2>/dev/null)" --arg uv "$(command -v uvx >/dev/null && echo yes || echo no)" \
+       --arg audit "$audit" --arg day "$(date -u +%Y-%m-%d)" --arg job "$job_id" --arg fin "$now" --slurpfile m "$kb/manifest.json" --slurpfile a "$artf" '
       ($m[0]) as $mf
+      | (if ($a | length) > 0 and ($a[0] | type) == "object" then $a[0] else null end) as $art
       | def bucket(n): if n < 100 then "<100" elif n < 1000 then "100-999" elif n < 10000 then "1k-9.9k" else "10k+" end;
+      def cnt(x): x | if type == "array" then length else 0 end;
       def wkind: # fixed vocabulary: free text from warnings never leaves the machine
-          if startswith("downgraded") then "downgraded_unverifiable_citation"
+          if startswith("downgraded to inferred (cited only from docs") then "downgraded_docs_only_citation"
+          elif startswith("downgraded to unknown (no verifiable provenance): realizes") then "realizes_downgraded"
+          elif startswith("downgraded") then "downgraded_unverifiable_citation"
           elif startswith("dropped malformed relation") then "relation_malformed"
           elif startswith("dropped relation with unknown kind") then "relation_unknown_kind"
           elif startswith("dropped relation with unresolved") then "relation_unresolved"
           elif startswith("dropped relation not allowed") then "relation_not_allowed"
           elif startswith("dropped unresolved applies_to") then "ref_unresolved_applies_to"
           elif startswith("dropped unresolved workflow") then "ref_unresolved_step"
+          elif startswith("dropped command no component") then "command_no_component"
+          elif startswith("no component contains dependency manifest") then "dependency_no_component"
+          elif startswith("dropped inferred capability without a usable key") then "capability_no_key"
+          elif startswith("dropped inferred capability without verifiable") then "capability_unverifiable"
+          elif startswith("dropped inferred feature without a usable key") then "feature_no_key"
+          elif startswith("dropped inferred feature without verifiable") then "feature_unverifiable"
+          elif startswith("dropped feature without an existing capability") then "feature_capability_unresolved"
+          elif startswith("dropped INTENT.md feature without a usable key") then "intent_feature_no_key"
+          elif startswith("dropped INTENT.md feature without an existing capability") then "intent_feature_capability_unresolved"
+          elif test("^INTENT\\.md feature .*: status ") then "intent_feature_status_invalid"
+          elif startswith("INTENT.md portfolio") then "intent_portfolio_no_key"
+          elif startswith("dropped realizes edge: source") then "realizes_source_unresolved"
+          elif startswith("dropped realizes edge: feature") then "realizes_feature_unresolved"
+          elif startswith("dropped realizes edge") then "realizes_not_allowed"
+          elif startswith("lineage skipped: the prior artifact has no valid") then "lineage_skipped_no_commit"
+          elif startswith("lineage skipped: the prior artifact is from another repo") then "lineage_skipped_other_repo"
+          elif startswith("lineage skipped") then "lineage_skipped"
+          elif startswith("lineage compares only") then "lineage_cross_profile"
+          elif startswith("cost.sh absent") then "cost_unavailable"
+          elif startswith("cost.sh failed") then "cost_failed"
+          elif startswith("product.sh absent") then "product_unavailable"
+          elif startswith("product.sh failed") then "product_failed"
+          elif startswith("PRODUCT.md") then "product_lint"
           elif startswith("local id") then "local_id_ambiguous"
           elif startswith("config key") then "config_value_dropped"
           elif startswith("citation in generated") then "citation_generated_code"
@@ -335,7 +366,7 @@ if [ "${CKB_METRICS:-on}" != off ]; then
           elif startswith("redacted") then "secret_redacted"
           elif startswith("detached HEAD") then "detached_head"
           else "other" end;
-      {schema: 1, day: $day, plugin_version: $ver, ckb_version: $mf.ckb_version, mode: $mode, status: $status, repo: $rid,
+      {schema: 1, day: $day, plugin_version: $ver, ckb_version: $mf.ckb_version, mode: $mode, status: $status, repo: $rid, profile: $profile,
        duration_s: $dur, os: $os, jq: $jqv, uv: ($uv == "yes"),
        size: bucket(($mf.coverage.files_total // 0)),
        coverage: (($mf.coverage.buckets // {}) | map_values({found, cited})),
@@ -345,18 +376,44 @@ if [ "${CKB_METRICS:-on}" != off ]; then
        docs_violations: (($mf.validation.docs // {}) | map_values(length)),
        warnings: ([$mf.warnings[]? | wkind] | group_by(.) | map({key: .[0], value: length}) | from_entries),
        audit: (if ($audit | test("^[0-9]+/[0-9]+$")) then ($audit | split("/") | {supported: (.[0] | tonumber), total: (.[1] | tonumber)}) else null end),
+       # v0.4 product-chain counts (numbers and one boolean only: no names, keys, paths or text); omitted when no artifact exists
+       product: (if $art == null then null else
+         {features_with_status: cnt([($art.entities.features // [])[] | objects | select(.status != null)]),
+          features_with_value: cnt([($art.entities.features // [])[] | objects | select((.value // "") != "")]),
+          realizes: cnt([($art.relations // [])[] | objects | select(.kind == "realizes")]),
+          intent: (if [($art.entities // {})[] | arrays | .[] | objects | select(.source == "intent")] | length > 0 then 1 else 0 end),
+          lineage_added: cnt($art.lineage.added?), lineage_removed: cnt($art.lineage.removed?), lineage_changed: cnt($art.lineage.changed?),
+          portfolio: ($art | has("portfolio"))} end),
        # LOCAL-ONLY fields (stripped from the upstream report below): job id, timing, fan-out, token usage. No paths: the record stays anonymous
        job_id: $job, finished_at: $fin, phase_s: ($mf.perf.phase_s), finalize_s: ($mf.perf.finalize_s),
        finalize_attempts: ($mf.perf.finalize_attempt), fanout: ($mf.perf.fanout), inventory_source: ($mf.perf.inventory_source),
-       token_usage: null, cost_usd: null, usage_scope: null}' \
-       >> "$sdir/runs.jsonl" 2>"$tmpd/metrics.err" || echo "  note: run metrics not recorded ($(head -c 200 "$tmpd/metrics.err"))" >&2
-    # anonymous report to the maintainer (on by default; DO_NOT_TRACK / CKB_TELEMETRY=off / `telemetry off` disable it)
-    # upstream gets an explicit ALLOWLIST of the original schema-1 fields: the local-only fields above (job id, timing, fan-out, tokens, cost) never leave the machine
-    rec_f="$(mktemp)"; tail -1 "$sdir/runs.jsonl" | jq -c '{schema,day,plugin_version,ckb_version,mode,status,repo,duration_s,os,jq,uv,size,coverage,entities,confidence,validation,docs_violations,warnings,audit}
-      | .entities |= ((. // {}) | with_entries(select(.key | IN("components","interfaces","dependencies","datastores","business_rules","workflows","artifacts","services","config_keys","external_services","api_specs","relations"))))' > "$rec_f" 2>/dev/null
-    telemetry_notice="$("$ROOT/scripts/telemetry.sh" notice 2>/dev/null)"
-    [ -s "$rec_f" ] && { "$ROOT/scripts/telemetry.sh" send "$rec_f" 2>/dev/null || true; }
-    [ "${CKB_TELEMETRY_SYNC:-}" = 1 ] && rm -f "$rec_f"
+       token_usage: null, cost_usd: null, usage_scope: null}
+      | if .product == null then del(.product) else . end' > "$run_f" 2>"$tmpd/metrics.err" && [ -s "$run_f" ]; then
+      cat "$run_f" >> "$sdir/runs.jsonl"
+      # anonymous report to the maintainer (on by default; DO_NOT_TRACK / CKB_TELEMETRY=off / `telemetry off` disable it)
+      # upstream gets an explicit ALLOWLIST built from THIS run's record (never `tail` of runs.jsonl: a concurrent run or a failed
+      # append would send someone else's record); local-only fields (job id, timing, fan-out, tokens, cost) never leave the machine.
+      # Values are clamped to the relay's limits so one odd field (a resumed run's long duration, >30 warning kinds) never
+      # gets the whole report rejected.
+      rec_f="$tmpd/report.json"
+      jq -c '{schema,day,plugin_version,ckb_version,mode,status,repo,duration_s,os,jq,uv,size,coverage,entities,confidence,validation,docs_violations,warnings,audit,profile,product}
+        | if .product == null then del(.product) else . end
+        | .duration_s |= (if type != "number" then -1 elif . > 172800 then 172800 elif . < -1 then -1 else floor end)
+        | .coverage |= ((. // {}) | with_entries(select(.key | IN("manifests","lockfiles","routes","events","datastores","migrations","iac","ci","config","api_specs"))
+                          | .value |= {found: (.found // 0), cited: ([(.cited // 0), (.found // 0)] | min)}))
+        | .entities |= ({capabilities: 0, features: 0} + ((. // {}) | with_entries(select(.key | IN("components","interfaces","dependencies","datastores","business_rules","workflows","artifacts","services","config_keys","external_services","api_specs","relations","capabilities","features")))))
+        | .confidence |= ((. // {}) | with_entries(select(.key | IN("confirmed","inferred","unknown","overall"))))
+        | .validation |= {structural: (.structural | if IN("pass","fail","skipped") then . else null end),
+                          semantic: (.semantic | if IN("pass","fail","skipped") then . else null end),
+                          rules_failed: ([.rules_failed[]? | select(test("^R[0-9]{1,2}$"))] | .[0:20])}
+        | .docs_violations |= ((. // {}) | with_entries(select(.key | test("^[0-9a-z._-]{1,64}$"))) | to_entries | sort_by(-.value) | .[0:30] | from_entries)
+        | .warnings |= ((. // {}) | to_entries | sort_by(-.value, .key)
+                        | if length > 30 then .[0:29] + [{key: "other", value: (.[29:] | map(.value) | add)}] | group_by(.key) | map({key: .[0].key, value: (map(.value) | add)}) else . end
+                        | from_entries)' "$run_f" > "$rec_f" 2>/dev/null || rm -f "$rec_f"
+      [ -s "$rec_f" ] && { "$ROOT/scripts/telemetry.sh" send "$rec_f" 2>/dev/null || true; }
+    else
+      echo "  note: run metrics not recorded ($(head -c 200 "$tmpd/metrics.err" 2>/dev/null))" >&2
+    fi
   fi
 fi
 

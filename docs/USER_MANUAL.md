@@ -335,7 +335,7 @@ A blocked action returns a message starting `BLOCKED by codebase-kb-engine read-
 
 **Local record.** Every run appends one anonymous record to `$CKB_STATE_DIR/runs.jsonl` (default `~/.local/state/codebase-kb-engine/`). `/kb-stats [--last N] [--json]` summarizes these records. The local record also carries **local-only** data for benchmarking: per-phase finalize timings, fan-out counts, an opaque run id and, once known, token usage and cost. Those fields are shown by `/kb-stats` and `--json`, and never leave your machine.
 
-**Anonymous report: on by default.** The record below, minus the local-only fields above (an explicit allowlist in `scripts/finalize.sh`), is sent to the maintainer after each run: in the background, over HTTPS, with a 3-second timeout, so it never slows or fails a run. A one-time notice appears on the first run.
+**Anonymous report: on by default.** The record below, minus the local-only fields above (an explicit allowlist in `scripts/finalize.sh`), is sent to the maintainer at the end of each run (`/kb` and `/kb-lite`): over HTTPS, waiting at most 4 seconds, and a failed send never fails a run. A one-time notice appears on the first run.
 
 | Sent | Never sent |
 |---|---|
@@ -346,6 +346,7 @@ A blocked action returns a message starting `BLOCKED by codebase-kb-engine read-
 | failed rule IDs, doc-lint counts per file name | free-text warnings (only fixed category IDs) |
 | warning category IDs (e.g. `relation_not_allowed`) | |
 | claim-audit pass counts; OS, jq and uv presence | per-phase timings, fan-out, token counts, cost, run id |
+| profile (`lite` or `full`); product counts: features with status or value, `realizes` edges, INTENT.md used (0/1), lineage added/removed/changed, portfolio declared (yes/no) | capability or feature names, keys, statements or values |
 | `repo`: a salted 12-character hash (the salt stays on your machine) | |
 
 **Opting out:**
@@ -353,7 +354,7 @@ A blocked action returns a message starting `BLOCKED by codebase-kb-engine read-
 - `CKB_TELEMETRY=off`, or `DO_NOT_TRACK=1`;
 - `CKB_METRICS=off`, which disables both the local record and the report.
 
-`codebase-kb-engine telemetry status` shows the current state.
+`codebase-kb-engine telemetry status` shows the current state and the last send result. Each send's outcome (time, HTTP status or error, profile; never the payload) is kept in `telemetry.log` beside `runs.jsonl` (last 200 lines).
 
 **Manual share:** `/kb-stats --submit` previews an aggregated summary. It's posted as a GitHub issue under your own account only after you confirm.
 

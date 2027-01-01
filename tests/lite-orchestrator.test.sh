@@ -3,7 +3,7 @@
 # Scouts are replaced by canned fragments; no network, no model.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"; trap 'rm -rf "$T"' EXIT
+T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"; RELAY_PID=""; trap '[ -n "$RELAY_PID" ] && kill "$RELAY_PID" 2>/dev/null; rm -rf "$T"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 CKB_TELEMETRY=off CKB_STATE_DIR="$T/state" XDG_CONFIG_HOME="$T/xdg"
 unset CKB_MODEL CKB_PROFILE CKB_AGENT_CONTEXT KB_DIR CLAUDE_PLUGIN_ROOT
 pass=0; fail=0
@@ -67,8 +67,16 @@ cat > "$D/src.json" <<'J'
 J
 echo '{"entities":{"components":[{"id":"inventory.shop","name":"shop","module_id":".","kind":"service","confidence":"confirmed","provenance":[{"path":"package.json","line":2}]}]},"relations":[]}' > "$D/inventory.json"
 for s in $(kv SCOPES "$T/p6" | jq -r '.[].name'); do [ -f "$D/$s.json" ] || echo '{"entities":{},"relations":[]}' > "$D/$s.json"; done
-( cd "$R" && "$L" finish "$R" "$KB" --started-at "$(kv STARTED_AT "$T/p6")" --audit 1/3 --scouts 3 --retries 0 \
+# telemetry ON for this finish, delivered to a LOCAL fake relay (never the live one): the lite path must report
+TENV=(env -u CKB_TELEMETRY CKB_TELEMETRY_ALLOW_INSECURE=1)
+if command -v python3 >/dev/null && command -v curl >/dev/null; then
+  python3 -I "$ROOT/tests/fixtures/fake-relay.py" "$T/relay.port" "$T/relay.bodies" & RELAY_PID=$!
+  for i in $(seq 1 50); do [ -s "$T/relay.port" ] && break; sleep 0.1; done
+  TENV+=(CKB_TELEMETRY_URL="http://127.0.0.1:$(cat "$T/relay.port")/v1/report")
+fi
+( cd "$R" && "${TENV[@]}" "$L" finish "$R" "$KB" --started-at "$(kv STARTED_AT "$T/p6")" --audit 1/3 --scouts 3 --retries 0 \
     --fix 'src.hold-large=line:2' --fix 'src.place-ok=inferred' ) > "$T/f1" 2>&1; rc=$?
+[ -n "$RELAY_PID" ] && { kill "$RELAY_PID" 2>/dev/null; wait "$RELAY_PID" 2>/dev/null; RELAY_PID=""; }
 A="$KB/ckb.json"
 ok "finish: exit 0 and STATUS=complete"                    '[ $rc -eq 0 ] && grep -q "^STATUS=complete " "$T/f1"'
 ok "finish: PRODUCT.md written and its path printed"       '[ "$(kv PRODUCT "$T/f1")" = "$KB/PRODUCT.md" ] && [ -s "$KB/PRODUCT.md" ]'
@@ -82,6 +90,12 @@ ok "finish --fix inferred downgraded the claim"            'jq -e "[.entities.bu
 ok "finish: feature resolved to its capability key"        'jq -e ".entities.features[0].capability == \"capability:checkout\"" "$A" >/dev/null'
 ok "finish: no 8-doc set in lite"                          '[ ! -e "$KB/00-overview.md" ]'
 ok "finish: compact output (< 25 lines)"                   '[ "$(wc -l < "$T/f1")" -lt 25 ]'
+if [ -f "$T/relay.port" ]; then
+  ok "finish: telemetry notice passed through from finalize"  'grep -q "^TELEMETRY_NOTICE=" "$T/f1"'
+  ok "finish: exactly one lite report delivered"              '[ "$(grep -c . "$T/relay.bodies")" = 1 ] && jq -e ".profile == \"lite\" and .status == \"complete\"" "$T/relay.bodies" >/dev/null'
+  ok "finish: report counts capabilities, features and realizes (numbers only)" 'jq -e ".entities.capabilities == 1 and .entities.features == 1 and .product.realizes == 2 and .product.intent == 0 and .product.portfolio == false" "$T/relay.bodies" >/dev/null && ! grep -qE "checkout|place-order|orders|/private/|/Users/" "$T/relay.bodies"'
+  ok "finish: send outcome logged locally"                    'tail -1 "$T/state/telemetry.log" | grep -qE " 202 lite$"'
+fi
 
 # ================= fresh KB: prep stops =================
 commit kb
