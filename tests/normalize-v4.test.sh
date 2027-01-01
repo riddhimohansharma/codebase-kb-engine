@@ -215,5 +215,18 @@ EOF
 FA2="$FKB2/ckb.json"; [ -f "$FA2" ] || FA2="$FKB2/ckb.json.rejected"
 ok "finalize: string-provenance docker dependencies kept"     'jq -e "[.entities.dependencies[].manifest_path] | sort == [\"Dockerfile\",\"DockerfileTest\"]" "$FA2" >/dev/null'
 ok "finalize: DockerfileTest not reported uncited"            '! grep -q "manifest not cited by any dependency: DockerfileTest" "$FKB2/manifest.json"'
+# fragments: a scout that writes collections at the top level (not under .entities) must not lose them (campaignservice: 22 deps lost)
+rm -f "$FKB2/ckb.json" "$FKB2/ckb.json.rejected"; mkdir -p "$FKB2/ckb.draft.d"
+cat > "$FKB2/ckb.draft.d/src.json" <<'EOF'
+{"entities":{"components":[{"id":"c","name":"c","module_id":".","kind":"service","confidence":"confirmed","provenance":[{"path":"src/app.ts","line":1}]}]}}
+EOF
+cat > "$FKB2/ckb.draft.d/inventory.json" <<'EOF'
+{"scope":"inventory","area":"inventory","unscanned":[],
+ "dependencies":[{"id":"inventory:dep:docker:corretto","name":"amazoncorretto","purl":"pkg:docker/amazoncorretto","manifest_path":"Dockerfile","scope":"build","source":"registry","provenance":"Dockerfile:1"},
+                 {"id":"inventory:dep:docker:openjdk","name":"openjdk","purl":"pkg:docker/library/openjdk","manifest_path":"DockerfileTest","scope":"build","source":"registry","provenance":"DockerfileTest:1"}]}
+EOF
+"$ROOT/scripts/finalize.sh" "$FR2" "$FKB2" --profile lite --writers 0 > "$T/fout3" 2>&1
+FA3="$FKB2/ckb.json"; [ -f "$FA3" ] || FA3="$FKB2/ckb.json.rejected"
+ok "finalize: top-level fragment collections are merged (not lost)" 'jq -e "[.entities.dependencies[].manifest_path] | sort == [\"Dockerfile\",\"DockerfileTest\"]" "$FA3" >/dev/null'
 echo "normalize-v4 tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

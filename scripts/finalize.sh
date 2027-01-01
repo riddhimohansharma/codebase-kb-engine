@@ -37,8 +37,12 @@ draft="$kb/ckb.draft.json"
 if [ -d "$kb/ckb.draft.d" ] && ls "$kb"/ckb.draft.d/*.json >/dev/null 2>&1; then
   for f in "$kb"/ckb.draft.d/*.json; do jq -e . "$f" >/dev/null 2>&1 || die 1 "draft fragment is not valid JSON: $f"; done
   cat "$kb"/ckb.draft.d/*.json | jq -s '
-    reduce .[] as $x ({entities: {}, relations: [], repo_profile: {}};
-      .entities = (reduce (($x.entities // {}) | to_entries[]) as $kv (.entities; .[$kv.key] = ((.[$kv.key] // []) + ($kv.value // []))))
+    # a scout that put its collections at the top level instead of under .entities still counts (they were silently lost)
+    ["components","interfaces","dependencies","datastores","business_rules","workflows","artifacts","services","config_keys",
+     "external_services","api_specs","commands","invariants","capabilities","features"] as $C
+    | reduce .[] as $x ({entities: {}, relations: [], repo_profile: {}};
+      ((($x.entities // {}) | to_entries) + ($x | to_entries | map(select((.key | IN($C[])) and (.value | type) == "array")))) as $ents
+      | .entities = (reduce $ents[] as $kv (.entities; .[$kv.key] = ((.[$kv.key] // []) + ($kv.value // []))))
       | .relations += ($x.relations // [])
       | .repo_profile = (.repo_profile + ($x.repo_profile // {})))' > "$kb/ckb.draft.json.merged" \
     && mv -f "$kb/ckb.draft.json.merged" "$draft"
