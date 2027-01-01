@@ -91,11 +91,12 @@ redact_values(){ git -C "$repo" ls-files -co --exclude-standard | grep -E '(^|/)
     done | sort -u | grep -vE '^(true|false|null|https?://[^/]*/?|[a-z]+(\.[a-z]+)+)$'; }
 # Citation verification input: line counts for every cited file that really exists in the repo (tracked or
 # untracked-but-not-ignored), outside .ckb/. normalize.jq downgrades any claim whose citations don't resolve.
+# Provenance paths count even without a line (the product chain coerces a missing line to 1).
 rroot="$(cd "$repo" && pwd -P)"; aroot="$(cd "$repo" && pwd)"
 roots="$(jq -nc --arg a "$rroot" --arg b "$aroot" --arg c "${repo%/}" '[$a, $b, $c] | unique')"
 tmpd="$(mktemp -d)"; trap 'rm -rf "$tmpd"' EXIT
 git -C "$repo" ls-files -co --exclude-standard > "$tmpd/files" 2>/dev/null
-jq -r --argjson roots "$roots" '[.. | objects | select(has("path") and has("line")) | .path | strings] | unique | .[]
+jq -r --argjson roots "$roots" '[(.. | objects | select(has("path") and has("line")) | .path), (.. | objects | .provenance? | arrays | .[] | objects | .path) | strings] | unique | .[]
   | . as $p | ([$roots[] | select($p | startswith(. + "/"))] | first) as $r | (if $r then $p[($r|length)+1:] else $p end) | sub("^(\\./)+"; "")' "$draft" \
   | grep -v -e '^/' -e '\.\.' -e '^\.ckb$' -e '^\.ckb/' | sort -u > "$tmpd/cited"
 grep -Fxf "$tmpd/files" "$tmpd/cited" | while IFS= read -r f; do [ -f "$repo/$f" ] && printf '%s\t%s\n' "$f" "$(wc -l < "$repo/$f" | tr -d ' ')"; done \

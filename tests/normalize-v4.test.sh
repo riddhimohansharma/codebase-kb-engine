@@ -91,8 +91,8 @@ ok "F6 each downgrade is warned"                        'q "$T/o.json" "[.warnin
 ok "F10 realizes without provenance: confidence unknown, provenance []" 'q "$T/o.json" "$A.relations[] | select(.kind == \"realizes\" and (.from | startswith(\"workflow:\"))) | .confidence == \"unknown\" and .provenance == []"'
 ok "F10 every realizes has a provenance array"          'q "$T/o.json" "all($A.relations[] | select(.kind == \"realizes\"); (.provenance | type) == \"array\")"'
 # F19: v4 provenance is bounded by the file length and keeps end_line
-ok "F19 a realizes citing a line past EOF is unknown"   'q "$T/o.json" "$A.relations[] | select(.kind == \"realizes\" and .from == \"business_rule:carried-rule\") | .confidence == \"unknown\" and .provenance == []"'
-ok "F19 capability/feature citing a line past EOF is dropped (warned)" 'q "$T/o.json" "([$A.entities.capabilities[].key, $A.entities.features[].key] | index([\"ghost\"]) == null and index([\"badline\"]) == null) and any(.warnings[]; . == \"dropped inferred feature without verifiable provenance: badline\") and any(.warnings[]; . == \"dropped inferred capability without verifiable provenance: ghost\")"'
+ok "F19 a realizes citing a line past EOF is clamped to the file (kept inferred)" 'q "$T/o.json" "$A.relations[] | select(.kind == \"realizes\" and .from == \"business_rule:carried-rule\") | .confidence == \"inferred\" and .provenance == [{path: \"src/pay.ts\", line: 100}]"'
+ok "F19 capability/feature citing a line past EOF is clamped, not dropped" 'q "$T/o.json" "(any($A.entities.capabilities[]; .key == \"ghost\" and .provenance == [{path: \"app.ts\", line: 50}])) and ($(F badline) | .provenance == [{path: \"app.ts\", line: 50}]) and ([.warnings[] | select(test(\"verifiable provenance: (ghost|badline)\$\"))] == [])"'
 ok "F19 end_line is kept (feature and realizes)"        'q "$T/o.json" "($A.relations[] | select(.kind == \"realizes\" and .to == \"feature:ship\") | .provenance[0].end_line == 22)"'
 # F14: keys keep dots; portfolio keys use the same slug; dropped intent features are warned
 ok "F14 capability key keeps dots"                      'q "$T/o.json" "any($A.entities.capabilities[]; .id == \"capability:payments.v2\")"'
@@ -131,5 +131,62 @@ ok "F13 full prior vs lite run: only collections both produce are diffed" 'q "$T
 prior '{"repo":{"url":"https://github.com/a/b","commit_sha":"abc1234"},"entities":{"commands":[{"id":"command:test:npm-test"}]}}'
 norm "$T/draft.json" --argjson intent "$INT" --arg profile full --slurpfile priorf "$T/prior.json" > "$T/l.json"
 ok "F13 same profile (full, default): every collection is diffed" 'q "$T/l.json" "$A.lineage.removed == [\"command:test:npm-test\"] and ([.warnings[] | select(startswith(\"lineage compares only\"))] == [])"'
+# Lenient product-chain provenance (live /kb-lite regression: 6 features -> 1). Scouts give capability/feature/realizes
+# lines as strings, ranges, 0, past EOF or not at all: the line is coerced and clamped, never a reason to drop. Unsafe or
+# unknown paths are still dropped, and the other collections stay strict.
+cat > "$T/lp.json" <<'EOF'
+{"entities":{
+ "components":[{"id":"c","name":"c","module_id":"src","kind":"service","confidence":"confirmed","provenance":[{"path":"src/pay.ts","line":1}]}],
+ "business_rules":[{"id":"br-str","name":"Str line rule","statement":"s","confidence":"confirmed","provenance":[{"path":"src/pay.ts","line":"12"}]}],
+ "capabilities":[{"id":"cap-a","key":"accounts","name":"Accounts","provenance":[{"path":"src/pay.ts"}]},
+                 {"id":"cap-lock","key":"account-lockout","name":"Lockout","provenance":[{"path":"src/pay.ts","line":"12"}]},
+                 {"id":"cap-unsafe","key":"unsafe","name":"Unsafe","provenance":[{"path":"/etc/passwd","line":1},{"path":"../x.ts","line":1},{"path":".ckb/ckb.json","line":1},{"path":"nope.ts","line":1}]}],
+ "features":[{"id":"f-miss","key":"missing-line","name":"M","capability":"cap-a","provenance":[{"path":"src/pay.ts"}]},
+             {"id":"f-str","key":"refresh-profile-cache","name":"R","capability":"cap-lock","provenance":[{"path":"src/pay.ts","line":"12"}]},
+             {"id":"f-range","key":"range","name":"Rg","capability":"cap-a","provenance":[{"path":"src/pay.ts","line":"10-20"}]},
+             {"id":"f-zero","key":"zero","name":"Z","capability":"cap-a","provenance":[{"path":"src/pay.ts","line":0}]},
+             {"id":"f-eof","key":"eof","name":"E","capability":"cap-a","provenance":[{"path":"src/db.ts","line":41,"end_line":45},{"path":"src/db.ts","line":500,"end_line":600}]},
+             {"id":"f-junk","key":"junk","name":"J","capability":"cap-a","provenance":[{"path":"src/pay.ts","line":"abc","end_line":"x"},{"path":"src/pay.ts","line":7.9,"end_line":3}]}]},
+ "relations":[{"from":"c","to":"f-str","kind":"realizes","confidence":"inferred","provenance":[{"path":"src/pay.ts","line":"5"}]},
+              {"from":"c","to":"f-range","kind":"realizes","confidence":"inferred","provenance":[{"path":"src/pay.ts"}]}]}
+EOF
+norm "$T/lp.json" --arg profile lite --slurpfile priorf /dev/null > "$T/lp.out.json" || echo "FAIL lenient normalize errored"
+LF(){ echo ".artifact.entities.features[] | select(.key == \"$1\") | .provenance"; }
+ok "lenient: output valid"                                  'valid "$T/lp.out.json"'
+ok "lenient: all 6 features and 2 safe capabilities kept"    'q "$T/lp.out.json" "([$A.entities.features[].key] | sort) == [\"eof\",\"junk\",\"missing-line\",\"range\",\"refresh-profile-cache\",\"zero\"] and ([$A.entities.capabilities[].key] | sort) == [\"account-lockout\",\"accounts\"]"'
+ok "lenient: missing line -> 1"                             'q "$T/lp.out.json" "$(LF missing-line) == [{path: \"src/pay.ts\", line: 1}]"'
+ok "lenient: string line \"12\" -> 12 (capability and feature)" 'q "$T/lp.out.json" "($(LF refresh-profile-cache)) == [{path: \"src/pay.ts\", line: 12}] and any($A.entities.capabilities[]; .key == \"account-lockout\" and .provenance == [{path: \"src/pay.ts\", line: 12}])"'
+ok "lenient: range string \"10-20\" -> 10"                  'q "$T/lp.out.json" "$(LF range) == [{path: \"src/pay.ts\", line: 10}]"'
+ok "lenient: line 0 -> 1"                                   'q "$T/lp.out.json" "$(LF zero) == [{path: \"src/pay.ts\", line: 1}]"'
+ok "lenient: past EOF clamped; end_line bounded (nl+1)"     'q "$T/lp.out.json" "$(LF eof) == [{path: \"src/db.ts\", line: 40, end_line: 41}, {path: \"src/db.ts\", line: 41, end_line: 41}]"'
+ok "lenient: unparseable line -> 1, float floored, end_line < line dropped" 'q "$T/lp.out.json" "$(LF junk) == [{path: \"src/pay.ts\", line: 1}, {path: \"src/pay.ts\", line: 7}]"'
+ok "lenient: absolute, .., .ckb and unknown paths still dropped (warned)" 'q "$T/lp.out.json" "([$A.entities.capabilities[].key] | index([\"unsafe\"]) == null) and any(.warnings[]; . == \"dropped inferred capability without verifiable provenance: unsafe\")"'
+ok "lenient: realizes with string line / path-only kept inferred" 'q "$T/lp.out.json" "[$A.relations[] | select(.kind == \"realizes\") | {to, confidence, provenance}] == [{to: \"feature:range\", confidence: \"inferred\", provenance: [{path: \"src/pay.ts\", line: 1}]}, {to: \"feature:refresh-profile-cache\", confidence: \"inferred\", provenance: [{path: \"src/pay.ts\", line: 5}]}]"'
+ok "lenient: no realizes-edge or provenance drop warnings"   'q "$T/lp.out.json" "[.warnings[] | select(test(\"dropped realizes|downgraded to unknown \\\\(no verifiable provenance\\\\): realizes|(feature|capability) without verifiable provenance: (?!unsafe)\"))] == []"'
+ok "lenient: other collections stay strict (string line -> unknown)" 'q "$T/lp.out.json" "$A.entities.business_rules[0] | .confidence == \"unknown\" and .provenance == []"'
+ok "lenient: deterministic"                                  '[ "$(norm "$T/lp.json" --arg profile lite --slurpfile priorf /dev/null)" = "$(cat "$T/lp.out.json")" ]'
+
+# path-only provenance through finalize (lite; src/cache.ts is cited by nothing else): finalize must give the file a line count, or the claim is dropped;
+# coverage then counts the file as cited (coverage reads the normalized artifact, not the draft)
+unset KB_DIR CKB_METRICS DO_NOT_TRACK; export CKB_STATE_DIR="$T/state" CKB_TELEMETRY=off
+FR="$T/fr"; mkdir -p "$FR/src/main/resources"; git -C "$FR" init -q -b main
+seq 1 30 > "$FR/src/pay.ts"; seq 1 9 > "$FR/src/cache.ts"; seq 1 5 > "$FR/src/main/resources/application.properties"; printf '{"name":"x"}\n' > "$FR/package.json"
+git -C "$FR" -c user.email=t@t -c user.name=t add -A && git -C "$FR" -c user.email=t@t -c user.name=t commit -qm init
+FKB="$(cd "$T" && "$ROOT/scripts/resolve-kb.sh" "$FR" | sed -n 's/^KB_DIR=//p')"
+cat > "$FKB/ckb.draft.json" <<'EOF'
+{"entities":{
+ "components":[{"id":"c","name":"c","module_id":".","kind":"service","confidence":"confirmed","provenance":[{"path":"src/pay.ts","line":1}]}],
+ "dependencies":[{"id":"d","name":"x","purl":"pkg:npm/x","manifest_path":"package.json","scope":"runtime","source":"registry","confidence":"confirmed","provenance":[{"path":"package.json","line":1}]}],
+ "capabilities":[{"id":"cap","key":"profiles","name":"Profiles","provenance":[{"path":"src/cache.ts"}]}],
+ "features":[{"id":"f1","key":"refresh-profile-cache","name":"Refresh","capability":"cap","provenance":[{"path":"src/cache.ts"}]},
+             {"id":"f2","key":"configurable-ttl","name":"TTL","capability":"cap","provenance":[{"path":"src/main/resources/application.properties","line":"3"}]}]},
+ "relations":[{"from":"c","to":"f1","kind":"realizes","confidence":"inferred","provenance":[{"path":"src/cache.ts"}]}]}
+EOF
+"$ROOT/scripts/finalize.sh" "$FR" "$FKB" --profile lite --writers 0 > "$T/fout" 2>&1
+FA="$FKB/ckb.json"; [ -f "$FA" ] || FA="$FKB/ckb.json.rejected"
+ok "finalize: path-only capability/feature/realizes survive (lite)" 'jq -e "([.entities.features[].key] | sort) == [\"configurable-ttl\",\"refresh-profile-cache\"] and (.entities.capabilities | length) == 1 and any(.relations[]; .kind == \"realizes\" and .to == \"feature:refresh-profile-cache\" and .provenance == [{path: \"src/cache.ts\", line: 1}])" "$FA" >/dev/null'
+ok "finalize: no provenance drop warnings in the manifest"  'jq -e "[.warnings[]? | select(test(\"verifiable provenance|dropped realizes\"))] == []" "$FKB/manifest.json" >/dev/null'
+ok "finalize: artifact passes validation"                   'jq -e ".validation.structural != \"fail\" and .validation.semantic == \"pass\"" "$FKB/manifest.json" >/dev/null && { [ "$HAVE_SCHEMA" = 0 ] || uvx --quiet check-jsonschema --schemafile "$ROOT/spec/v0.4/ckb.schema.json" "$FA" >/dev/null; }'
+ok "finalize: coverage counts a string-line feature citation of application.properties" 'jq -e ".coverage.buckets.config.uncited | index(\"src/main/resources/application.properties\") == null" "$FA" >/dev/null && jq -e ".coverage.buckets.config.cited >= 1" "$FA" >/dev/null'
 echo "normalize-v4 tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

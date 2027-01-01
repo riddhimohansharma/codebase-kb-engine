@@ -81,6 +81,17 @@ def valid_prov: [.provenance[]? | select(type == "object") | (.path | rel_path) 
                    | select((.line | type) == "number" and .line >= 1 and .line <= ($nl + 1))
                    | {path: $rp, line: (.line | floor)} + (if (.end_line|type) == "number" and .end_line >= .line then {end_line: ([(.end_line|floor), ($nl + 1)] | min)} else {} end)]
                 | unique_by([.path, .line, .end_line]) | sort_by([.path, .line, (.end_line // 0)]);
+# v0.4 product chain (capabilities, features, realizes): scouts often give a line as a string ("12", "10-20"), 0, past EOF
+# or none at all. Same path checks as valid_prov, but the line is coerced (numeric prefix -> floor; else 1) and clamped
+# into the file (F19: bounded by clamping, not dropping). end_line is kept only when still >= line after clamping.
+def line_num: if type == "number" then . elif type == "string" then ((capture("^\\s*(?<n>[0-9]+(\\.[0-9]+)?)") | .n | tonumber)? // null) else null end;
+def lenient_prov: [.provenance[]? | select(type == "object") | (.path | rel_path) as $rp
+                     | select($rp != "" and ($rp | startswith("/") | not) and ($rp | test("(^|/)\\.\\.(/|$)") | not) and ($rp | in_kb | not))
+                     | (LINES[$rp]) as $nl | select($nl != null)
+                     | ((.line | line_num // 1) | floor | if . < 1 then 1 elif . > ($nl + 1) then ([$nl, 1] | max) else . end) as $l
+                     | ((.end_line | line_num) | if . == null then null else floor end) as $e
+                     | {path: $rp, line: $l} + (if $e != null and $e >= $l then {end_line: ([$e, ($nl + 1)] | min)} else {} end)]
+                  | unique_by([.path, .line, .end_line]) | sort_by([.path, .line, (.end_line // 0)]);
 def claim_fields: valid_prov as $p
   | ((.confidence // "unknown") | tostring | ascii_downcase | if IN("confirmed","inferred","unknown") then . else "unknown" end) as $c
   | {confidence: (if $p == [] then "unknown" else $c end), provenance: $p};
@@ -462,7 +473,7 @@ def merge_group: (sort_by(.confidence | rank) | .[0]) as $best
 | def keyslug: tostring | ascii_downcase | gsub("[^a-z0-9.]+"; "-") | gsub("^[.-]+"; "") | .[0:80] | gsub("[.-]+$"; "") | if . == "" then null else . end;
   def clip($n): tostring | gsub("[\\r\\n]+"; " ") | gsub("^\\s+|\\s+$"; "") | .[0:$n] | if . == "" then null else . end;
   def v4key: (.key // .name // "") | keyslug;
-  def v4prov: valid_prov;
+  def v4prov: lenient_prov;
   def v4prov_intent: ([(.provenance // [])[]? | select(type == "object" and (.path | type) == "string") | (.path | rel_path) as $p
                        | select($p != "" and ($p | startswith("/") | not) and ($p | test("(^|/)\\.\\.(/|$)") | not) and ($p | in_kb | not))
                        | {path: $p, line: ((.line // 1) | tonumber? // 1 | floor | if . < 1 then 1 else . end)}]
