@@ -1,9 +1,12 @@
 # normalize.jq — turn a model-written CKB draft into a deterministic CKB v0.4 artifact.
 # Run with: jq -L <plugin>/spec/v0.4 -f normalize.jq
-# Optional named args (v0.4): $intent {portfolio,capabilities,features} (intent wins over inferred by key), $prior (previous artifact, for lineage), $profile (lite|full)   (IDs come from the spec's own derive.jq — single source of truth)
-# Input: {entities:{...}, relations:[...], repo_profile?} where entity `id`s are local reference keys.
-# Args:  $repo, $generator (objects); $roots (array of absolute repo-root spellings); $lines (object path -> line count,
-#        for every cited file that exists in the repo outside .ckb/).
+# Optional named args (v0.4): --argjson intent {portfolio,capabilities,features} (intent wins over inferred by key),
+#   --slurpfile priorf <prior ckb.json or /dev/null> (lineage), --arg profile lite|full   (IDs come from the spec's own derive.jq)
+# Input: {entities:{...}, relations:[...], repo_profile?} where entity `id`s are local reference keys; a FINAL id (e.g. from the
+#        carry-forward fragment _prior.json) is accepted anywhere a local id is.
+# Args:  --argjson repo/generator (objects); --argjson roots (array of absolute repo-root spellings);
+#        --slurpfile linesf <file> (object path -> line count, for every cited file that exists in the repo outside .ckb/).
+#        Legacy --argjson lines / --argjson prior are still read when the slurpfile forms are absent.
 # Output: {artifact, idmap, warnings}
 include "derive";
 include "lineage";
@@ -21,6 +24,12 @@ def coerce($allowed; $aliases; $default): (. // "" | key) as $v
   | if ($allowed | index([$v])) then $v elif $aliases[$v] then $aliases[$v] else $default end;
 def enum_ok($allowed; $aliases): (. // "" | key) as $v | ($allowed | index([$v])) or ($aliases[$v] != null);
 def strs: if type == "array" then [.[] | select(. != null) | tostring] else [] end;
+def LINES: (($ARGS.named.linesf // []) | .[0]) // $ARGS.named.lines // {};
+def PRIOR: (($ARGS.named.priorf // []) | .[0]) // $ARGS.named.prior // null;
+def v4rel: (.kind // "" | tostring | ascii_downcase) | IN("realizes", "part_of");   # product-chain edges: handled in the v0.4 section only
+# business rules and workflows are claims about behaviour; a citation of docs or agent-rule files alone cannot confirm one (F6)
+def NONSRC_RE: "\\.(md|mdx|markdown|rst|txt|adoc)$|(^|/)(docs?|\\.clinerules|\\.cursor|\\.github|\\.windsurf|\\.claude)/|(^|/)(\\.clinerules|\\.cursorrules|\\.windsurfrules)$";
+def doc_only: ((.provenance // []) | length) > 0 and all(.provenance[]; (.path // "") | test(NONSRC_RE));
 
 def E_COMP:  ["service","library","module","cli","ui","job","other"];
 def A_COMP:  {"app":"service","application":"service","api":"service","server":"service","microservice":"service","backend":"service","web-service":"service","gateway":"service","proxy":"service","package":"library","lib":"library","sdk":"library","frontend":"ui","web":"ui","client":"ui","spa":"ui","mobile":"ui","worker":"job","cron":"job","batch":"job","scheduler":"job","lambda":"job","consumer":"job","command":"cli","tool":"cli","script":"cli","config":"other","infra":"other","infrastructure":"other","test":"other","tests":"other"};
@@ -68,9 +77,9 @@ def rel_path: (. // "" | tostring) as $p
   | (if $r then $p[($r | length) + 1:] else $p end) | sub("^(\\./)+"; "");
 def valid_prov: [.provenance[]? | select(type == "object") | (.path | rel_path) as $rp
                    | select(($rp | startswith("/") | not) and ($rp | test("(^|/)\\.\\.(/|$)") | not) and ($rp | in_kb | not))
-                   | select($lines[$rp] != null)
-                   | select((.line | type) == "number" and .line >= 1 and .line <= ($lines[$rp] + 1))
-                   | {path: $rp, line: (.line | floor)} + (if (.end_line|type) == "number" and .end_line >= .line then {end_line: ([(.end_line|floor), ($lines[$rp] + 1)] | min)} else {} end)]
+                   | (LINES[$rp]) as $nl | select($nl != null)
+                   | select((.line | type) == "number" and .line >= 1 and .line <= ($nl + 1))
+                   | {path: $rp, line: (.line | floor)} + (if (.end_line|type) == "number" and .end_line >= .line then {end_line: ([(.end_line|floor), ($nl + 1)] | min)} else {} end)]
                 | unique_by([.path, .line, .end_line]) | sort_by([.path, .line, (.end_line // 0)]);
 def claim_fields: valid_prov as $p
   | ((.confidence // "unknown") | tostring | ascii_downcase | if IN("confirmed","inferred","unknown") then . else "unknown" end) as $c
@@ -330,7 +339,13 @@ def merge_group: (sort_by(.confidence | rank) | .[0]) as $best
     | select($c != "external_services" or ext_domain_ok)
     | if $c == "interfaces" then expand_methods else . end
     | {coll: $c, local: ((.id // null) | if . == null then null else tostring end), lbase: (.x_local_base // null), ent: (del(.x_local_base) | shape($c))}
-    | .ent.id = (.ent | ckb_derive_id($c)) ] as $shaped
+    | .ent.id = (.ent | ckb_derive_id($c))
+    # a local id that already is this entity's FINAL id (carry-forward fragment) keeps it, so content-slugged ids stay stable
+    | if .ent.id == null and .local != null
+         and (($c == "business_rules" and (.local | test("^business_rule:[a-z0-9][a-z0-9-]*$")))
+           or ($c == "workflows" and (.local | test("^workflow:[a-z0-9][a-z0-9-]*$")))
+           or ($c == "invariants" and (.local | test("^invariant:[a-z]+:[a-z0-9][a-z0-9-]*$")) and (.local | split(":")[1]) == .ent.kind))
+      then .ent.id = .local else . end ] as $shaped
 | ( [ $shaped[] | select(.ent.id == null) ]
     | group_by(.coll) | map(
         (.[0].coll | if . == "business_rules" then "business_rule" elif . == "invariants" then "invariant" else "workflow" end) as $t
@@ -356,6 +371,10 @@ def merge_group: (sort_by(.confidence | rank) | .[0]) as $best
       | map(if $c == "invariants" and .kind == "obligation" and ((.obligates // []) | length) == 0 then .kind = "constraint" | del(.obligates) else . end)
       | map(if $c == "workflows" then .steps |= map(if has("entity_id") then (.entity_id | remap) as $m | (if $m then .entity_id = $m else del(.entity_id) end) else . end) else . end)
       | sort_by(.id)) }) | from_entries | with_entries(select(.value | length > 0)) ) as $entities
+| ([ ($entities.business_rules // [])[], ($entities.workflows // [])[] | select(.confidence == "confirmed" and doc_only)
+     | "downgraded to inferred (cited only from docs or agent-rule files, not source): \(.id)" ]) as $doc_warnings
+| ($entities | with_entries(if .key == "business_rules" or .key == "workflows"
+                            then .value |= map(if .confidence == "confirmed" and doc_only then .confidence = "inferred" else . end) else . end)) as $entities
 | (reduce ($entities.interfaces // [])[] as $i ({}; .[$i.id] = $i.role)) as $role_of
 | def comp_for($path): ([ ($entities.components // [])[] | select(.module_id as $m | $m == "." or $path == $m or ($path | startswith($m + "/"))) ] | sort_by(.module_id | length) | last);
   # provides/consumes (interface -> its component) and depends_on (dependency -> the component whose directory holds its manifest) are
@@ -410,11 +429,11 @@ def merge_group: (sort_by(.confidence | rank) | .[0]) as $best
               + {confidence_summary: $summary, entities: $entities}
               + (if ($relations | length) > 0 then {relations: $relations} else {} end)),
    idmap: (reduce ($locals[] | select(.value | length == 1)) as $l ({}; .[$l.key] = $l.value[0])),
-   warnings: ($derive_warnings + $cmd_warnings + [ $colls[] as $c | ($draft.entities[$c] // [])[] | select(type == "object") | select(downgraded) | "downgraded to unknown (no verifiable provenance): \($c)/\(.id // .name)" ]
-              + [ ($draft.relations // [])[] | select(type == "object") | select(downgraded) | "downgraded to unknown (no verifiable provenance): relation \(.from) -> \(.to)" ]
+   warnings: ($derive_warnings + $cmd_warnings + $doc_warnings + [ $colls[] as $c | ($draft.entities[$c] // [])[] | select(type == "object") | select(downgraded) | "downgraded to unknown (no verifiable provenance): \($c)/\(.id // .name)" ]
+              + [ ($draft.relations // [])[] | select(type == "object") | select(v4rel | not) | select(downgraded) | "downgraded to unknown (no verifiable provenance): relation \(.from) -> \(.to)" ]
               + [ ($draft.relations // [])[] | select(type != "object" or ((.from and .to and .kind) | not)) | "dropped malformed relation" ]
-              + [ ($draft.relations // [])[] | select(type == "object" and .kind and (.kind | enum_ok(E_REL; A_REL) | not) and ((.kind | tostring) | IN("realizes","part_of") | not)) | "dropped relation with unknown kind '\(.kind)': \(.from) -> \(.to)" ]
-              + [ ($draft.relations // [])[] | select(type == "object" and .from and .to) | select(((.from|tostring|remap_all) == []) or ((.to|tostring|remap_all) == [])) | "dropped relation with unresolved endpoint: \(.from) -> \(.to)" ]
+              + [ ($draft.relations // [])[] | select(type == "object" and .kind and (.kind | enum_ok(E_REL; A_REL) | not) and (v4rel | not)) | "dropped relation with unknown kind '\(.kind)': \(.from) -> \(.to)" ]
+              + [ ($draft.relations // [])[] | select(type == "object" and .from and .to) | select(v4rel | not) | select(((.from|tostring|remap_all) == []) or ((.to|tostring|remap_all) == [])) | "dropped relation with unresolved endpoint: \(.from) -> \(.to)" ]
               + [ ($draft.relations // [])[] | select(type == "object" and .from and .to and .kind and (.kind | enum_ok(E_REL; A_REL)))
                   | (.kind | coerce(E_REL; A_REL; "depends_on")) as $k | ((.from|tostring|remap_all) + (.to|tostring|remap_all)) as $ft
                   | select(($ft | length) == 2) | select(({from: $ft[0], to: $ft[1], kind: $k} | rel_ok) | not)
@@ -435,57 +454,121 @@ def merge_group: (sort_by(.confidence | rank) | .[0]) as $best
               + [ ($entities.dependencies // [])[] | select(.purl | startswith("pkg:generic/")) | "dependency without a known ecosystem (pkg:generic): \(.name) at \(.manifest_path)" ]
               | unique)}
 # ---------- v0.4 product chain: capabilities <- features <- realizes; intent over inferred; cost; portfolio; lineage ----------
+# References (feature.capability, realizes from/to) accept a draft local id, a bare key or a final id. Entities with
+# source "intent" in the draft (e.g. carried forward from the prior artifact) are ignored: INTENT.md is re-read every run.
 | ($ARGS.named.intent // {} | if type == "object" then . else {} end) as $int
-| ($ARGS.named.prior // null) as $prior
-| ($ARGS.named.profile // "full") as $prof
-| def v4key: (.key // .name // "") | tostring | slug;
-  def v4prov: [(.provenance // [])[]? | select(type == "object" and (.path | type) == "string")
-               | .path |= (rel_path) | select($lines[.path] != null) | {path, line: ((.line // 1) | tonumber? // 1 | floor | if . < 1 then 1 else . end)}];
-  def v4prov_intent: ([(.provenance // [])[]? | select(type == "object" and (.path | type) == "string") | {path, line: ((.line // 1) | tonumber? // 1 | floor | if . < 1 then 1 else . end)}]
+| PRIOR as $prior
+| (($ARGS.named.profile // "full") | tostring) as $prof
+| def keyslug: tostring | ascii_downcase | gsub("[^a-z0-9.]+"; "-") | gsub("^[.-]+"; "") | .[0:80] | gsub("[.-]+$"; "") | if . == "" then null else . end;
+  def clip($n): tostring | gsub("[\\r\\n]+"; " ") | gsub("^\\s+|\\s+$"; "") | .[0:$n] | if . == "" then null else . end;
+  def v4key: (.key // .name // "") | keyslug;
+  def v4prov: valid_prov;
+  def v4prov_intent: ([(.provenance // [])[]? | select(type == "object" and (.path | type) == "string") | (.path | rel_path) as $p
+                       | select($p != "" and ($p | startswith("/") | not) and ($p | test("(^|/)\\.\\.(/|$)") | not) and ($p | in_kb | not))
+                       | {path: $p, line: ((.line // 1) | tonumber? // 1 | floor | if . < 1 then 1 else . end)}]
                       | if length == 0 then [{path: "INTENT.md", line: 1}] else . end);
   def v4base($src): (v4key) as $k | select($k != null)
-    | {key: $k, name: ((.name // $k) | tostring)} + (if (.statement | type) == "string" and .statement != "" then {statement} else {} end)
+    | {key: $k, name: ((.name // "") | tostring | gsub("^\\s+|\\s+$"; "") | if . == "" then $k else . end)}
+      + ((.statement // null) | if type == "string" then (clip(300) | if . then {statement: .} else {} end) else {} end)
       + (if $src == "intent" then {source: "intent", confidence: "confirmed", provenance: v4prov_intent}
          else {source: "inferred", confidence: "inferred", provenance: v4prov} end);
-  def v4cap: if type == "string" and . != "" then (if startswith("capability:") then . else "capability:" + (slug // "x") end) else null end;
-  def v4merge($inf; $intent): ($inf | map({key: .key, value: .}) | from_entries) as $a | ($intent | map({key: .key, value: .}) | from_entries) as $b
+  def v4dedupe: group_by(.key) | map(.[0] + {provenance: ([.[].provenance[]] | unique_by([.path, .line, .end_line]) | sort_by([.path, .line, (.end_line // 0)]))});
+  def v4merge($inf; $intent): ($inf | v4dedupe | map({key: .key, value: .}) | from_entries) as $a | ($intent | v4dedupe | map({key: .key, value: .}) | from_entries) as $b
     | [($a + $b) | keys[] as $k | if $b[$k] then (($a[$k] // {}) + $b[$k]) else $a[$k] end];
+  def localmap($coll): [($draft.entities[$coll] // [])[]? | select(type == "object" and .id != null and .source != "intent") | {key: (.id | tostring), value: v4key}
+                        | select(.value != null)] | sort_by(.key) | from_entries;
+  # a reference -> "<prefix>:<key>" when it names a known key via a draft local id, a final id or a bare key; else null
+  def resolve_ref($local; $prefix; $keys): (. // "" | tostring) as $r
+    | ($local[$r] // ($r | ltrimstr($prefix + ":") | keyslug)) as $k
+    | if $k != null and ($k | IN($keys[])) then $prefix + ":" + $k else null end;
   .
-| ([($draft.entities.capabilities // [])[]? | select(type == "object") | v4base("inferred") | select(.provenance != [])]) as $icap
+| localmap("capabilities") as $capkey_local
+| localmap("features") as $featkey_local
+| [($draft.entities.capabilities // [])[]? | select(type == "object" and .source != "intent")] as $dcaps
+| [($draft.entities.features // [])[]? | select(type == "object" and .source != "intent")] as $dfeats
+| ([$dcaps[] | v4base("inferred") | select(.provenance != [])]) as $icap
 | ([($int.capabilities // [])[]? | select(type == "object") | v4base("intent")]) as $ucap
 | (v4merge($icap; $ucap) | map(.id = ckb_derive_id("capabilities")) | sort_by(.id)) as $caps
-| ([$caps[].id]) as $capids
-| ([($draft.entities.features // [])[]? | select(type == "object") | (.capability | v4cap) as $c | v4base("inferred") | select(.provenance != []) | . + {capability: $c}]) as $ifeat
-| ([($int.features // [])[]? | select(type == "object") | (.capability | v4cap) as $c | . as $o | v4base("intent") | . + {capability: $c}
-    + ($o | with_entries(select(.key == "status" or .key == "value")) | with_entries(select(.value != null)))]) as $ufeat
-| (v4merge($ifeat; $ufeat) | map(select(.capability as $c | $c != null and ($capids | index($c)))) | map(.id = ckb_derive_id("features")) | sort_by(.id)) as $feats
-| ([$feats[].id]) as $fids
+| ([$caps[].key]) as $capkeys
+| [ $dcaps[] | (v4key) as $k
+    | if $k == null then "dropped inferred capability without a usable key: \(.name // .id // "?")"
+      elif (v4prov == []) then "dropped inferred capability without verifiable provenance: \($k)" else empty end ] as $cap_warnings
+| [ $dfeats[] | . as $o | (v4key) as $k
+    | if $k == null then {warn: "dropped inferred feature without a usable key: \(.name // .id // "?")"}
+      else v4base("inferred") as $b
+      | if $b.provenance == [] then {warn: "dropped inferred feature without verifiable provenance: \($k)"}
+        else ($o.capability | resolve_ref($capkey_local; "capability"; $capkeys)) as $c
+        | if $c == null then {warn: "dropped feature without an existing capability: \($k) (capability '\($o.capability // "")' does not resolve)"}
+          else {rec: ($b + {capability: $c})} end end end ] as $ifeat_r
+| [ ($int.features // [])[]? | select(type == "object") | . as $o | (v4key) as $k
+    | if $k == null then {warn: "dropped INTENT.md feature without a usable key: \(.name // "?")"}
+      else ($o.capability | resolve_ref({}; "capability"; $capkeys)) as $c
+      | if $c == null then {warn: "dropped INTENT.md feature without an existing capability: \($k) (capability '\($o.capability // "")' does not resolve)"}
+        else ((($o.status // "") | tostring | ascii_downcase | gsub("\\s+"; "")) as $st
+          | (if $st == "" or ($st | IN("keep", "improve", "cut")) then empty else {warn: "INTENT.md feature \($k): status '\($o.status)' is not keep|improve|cut and was dropped"} end),
+            {rec: (($o | v4base("intent")) + {capability: $c}
+                   + (if ($st | IN("keep", "improve", "cut")) then {status: $st} else {} end)
+                   + (($o.value // null) | if . == null then {} else (clip(200) | if . then {value: .} else {} end) end))}) end end ] as $ufeat_r
+| (v4merge([$ifeat_r[] | .rec // empty]; [$ufeat_r[] | .rec // empty]) | map(.id = ckb_derive_id("features")) | sort_by(.id)) as $feats
+| ([$feats[].key]) as $featkeys
 | ([.artifact.entities[]?[]?.id] | map({key: ., value: true}) | from_entries) as $have
-| ([($draft.relations // [])[]? | select(type == "object" and (.kind | tostring) == "realizes")
-    | ((.from | tostring) as $f | if $have[$f] then $f else ($f | remap) end) as $from
-    | ((.to | tostring) as $t | if ($t | startswith("feature:")) then $t else "feature:" + ($t | slug // "x") end) as $to
-    | select($from != null and ($fids | index($to)) and (($from | ckb_prefix) | IN("component","interface","workflow","business_rule")))
-    | {from: $from, kind: "realizes", to: $to, confidence: ((.confidence // "inferred") | if IN("confirmed","inferred","unknown") then . else "inferred" end)}
-      + (v4prov as $p | if $p != [] then {provenance: $p} else {} end)]
-   | unique_by([.from, .to])) as $realizes
+| [ ($draft.relations // [])[]? | select(type == "object" and ((.kind // "") | tostring | ascii_downcase) == "realizes") | . as $r
+    | ((.from // "") | tostring | if $have[.] then [.] else remap_all end) as $froms
+    | ((.to // "") | resolve_ref($featkey_local; "feature"; $featkeys)) as $to
+    | if $froms == [] then {warn: "dropped realizes edge: source '\($r.from)' does not resolve to an entity (-> \($r.to))"}
+      elif $to == null then {warn: "dropped realizes edge: feature '\($r.to)' does not resolve (\($r.from) ->)"}
+      else $froms[] as $from
+        | if ($from | ckb_prefix | IN("component", "interface", "workflow", "business_rule") | not)
+          then {warn: "dropped realizes edge: a \($from | ckb_prefix) cannot realize a feature (\($from) -> \($to))"}
+          else ($r | v4prov) as $p | ($r.confidence // "inferred" | tostring | ascii_downcase | if IN("confirmed", "inferred", "unknown") then . else "inferred" end) as $c
+            | (if $p == [] and $c != "unknown" then {warn: "downgraded to unknown (no verifiable provenance): realizes \($from) -> \($to)"} else empty end),
+              {rec: {from: $from, kind: "realizes", to: $to, confidence: (if $p == [] then "unknown" else $c end), provenance: $p}} end end ] as $real_r
+| ([$real_r[] | .rec // empty] | group_by([.from, .to]) | map(merge_group)) as $realizes
 | ([$feats[] | {from: .id, kind: "part_of", to: .capability, confidence: .confidence, provenance: .provenance}]) as $partof
-| ((.artifact.relations // []) as $rels | ([.artifact.entities.dependencies[]?.id] | map({key: ., value: true}) | from_entries) as $deps
-   | [$feats[] | .id as $fid | [$realizes[] | select(.to == $fid) | .from] as $src
+# cost (schema feature_cost): distinct realizing entities; interfaces also those the realizing components provide;
+# datastores and dependencies are those the counted components and interfaces relate to
+| ((.artifact.relations // []) as $rels
+   | [$feats[] | .id as $fid | ([$realizes[] | select(.to == $fid) | .from] | unique) as $src
       | [$src[] | select(ckb_prefix == "component")] as $cs
-      | [$rels[] | select(.from as $x | $cs | index($x)) | .to] as $reach
-      | {key: $fid, value: {components: ($cs | length), interfaces: ([$src[] | select(ckb_prefix == "interface")] | length),
-          datastores: ([$reach[] | select(ckb_prefix == "datastore")] | unique | length), dependencies: ([$reach[] | select($deps[.])] | unique | length),
+      | ([$src[] | select(ckb_prefix == "interface")] + [$rels[] | select(.kind == "provides" and (.from | IN($cs[]))) | .to] | unique) as $is
+      | ([$rels[] | select(.from | IN(($cs + $is)[])) | .to] | unique) as $reach
+      | {key: $fid, value: {components: ($cs | length), interfaces: ($is | length),
+          datastores: ([$reach[] | select(ckb_prefix == "datastore")] | length), dependencies: ([$reach[] | select(ckb_prefix == "dependency")] | length),
           rules: ([$src[] | select(ckb_prefix == "business_rule")] | length), workflows: ([$src[] | select(ckb_prefix == "workflow")] | length)}}] | from_entries) as $cost
 | ($feats | map(.cost = $cost[.id])) as $feats
 | .artifact.generator.profile = $prof
-| (if ($int.portfolio | type) == "object" and (($int.portfolio.product // "") | tostring) != "" then
-     .artifact.portfolio = ($int.portfolio | {product: (.product | tostring | slug)} + (if .product_name then {product_name: (.product_name | tostring)} else {} end) + (if .business_unit then {business_unit: (.business_unit | tostring | slug)} else {} end))
-   else . end)
+| (($int.portfolio // null) as $pf
+   | if ($pf | type) == "object" and (($pf.product // "") | tostring) != "" then
+       (($pf.product | keyslug)) as $pk
+       | if $pk == null then .warnings += ["INTENT.md portfolio product '\($pf.product)' has no usable key; portfolio omitted"]
+         else .artifact.portfolio = ({product: $pk}
+              + (($pf.product_name // null) | if . == null then {} else (clip(200) | if . then {product_name: .} else {} end) end)
+              + (($pf.business_unit // null) | if . == null then {} else (keyslug | if . then {business_unit: .} else {} end) end)) end
+     else . end)
 | (if ($caps | length) > 0 then .artifact.entities.capabilities = $caps else . end)
 | (if ($feats | length) > 0 then .artifact.entities.features = $feats else . end)
 | (($realizes + $partof) as $new | if ($new | length) > 0 then .artifact.relations = ((.artifact.relations // []) + $new | sort_by([.from, .kind, .to])) else . end)
 | ([.artifact.entities[][], (.artifact.relations // [])[]]) as $cl
 | (.artifact.confidence_summary |= (. + {confirmed: ([$cl[] | select(.confidence == "confirmed")] | length), inferred: ([$cl[] | select(.confidence == "inferred")] | length), unknown: ([$cl[] | select(.confidence == "unknown")] | length)}
     | .overall = (if (.confirmed + .inferred + .unknown) == 0 then "unknown" elif .inferred == 0 and .unknown == 0 then "confirmed" elif .unknown > (.confirmed + .inferred) then "unknown" else "inferred" end)))
-| .warnings += [ ($draft.entities.features // [])[]? | select(type == "object") | (.capability | v4cap) as $c | select($c == null or (($capids | index($c)) | not)) | "dropped feature without an existing capability: \(.key // .name)" ]
-| (if ($prior | type) == "object" then .artifact |= ckb_apply_lineage($prior) else . end)
+| .warnings += $cap_warnings + [$ifeat_r[], $ufeat_r[], $real_r[] | .warn // empty]
+# lineage: only against a prior of the SAME repo with a real commit; across profiles only the collections both produce
+| (if ($prior | type) == "object" then
+     ($prior.repo | if type == "object" then . else {} end) as $prepo
+     | ($prepo.commit_sha // null) as $pc
+     | ($prepo.key // (try ($prepo | ckb_repo_key) catch null)) as $pkey
+     | if ($pc | type) != "string" or ($pc | test("^[0-9a-f]{7,64}$") | not) then .warnings += ["lineage skipped: the prior artifact has no valid repo.commit_sha"]
+       elif $pkey != .artifact.repo.key then .warnings += ["lineage skipped: the prior artifact is from another repo (\($pkey // "unknown"))"]
+       else (($prior.generator.profile // "full") | tostring) as $pp
+         | (if $pp == $prof then null
+            else ["components", "interfaces", "datastores", "business_rules", "workflows", "capabilities", "features",
+                  "dependencies", "artifacts", "services", "config_keys", "api_specs"] end) as $only
+         | def only_colls: if $only == null then . else .entities |= with_entries(select(.key | IN($only[]))) end;
+           ($prior | .entities = ((.entities // {}) | if type == "object" then with_entries(select(.value | type == "array")
+                 | .value |= map(select(type == "object" and (.id | type) == "string" and (.id | test("^(component|interface|dependency|datastore|business_rule|workflow|artifact|service|config|external|api_spec|command|invariant|capability|feature):.+$"))))) else {} end)
+             | only_colls) as $p2
+         | .artifact.lineage = (.artifact | only_colls | ckb_lineage($p2))
+         | (if $only then .warnings += ["lineage compares only the collections both profiles produce (prior \($pp), now \($prof))"] else . end)
+       end
+   else . end)
+| .warnings |= unique

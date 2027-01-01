@@ -1,5 +1,5 @@
 repository=https://github.com/riddhimohansharma/codebase-kb-spec.git
-commit=4359c107ec9673b3df7bd8580af2579acfa4a229
+commit=e627b7911fac00cd717ec7a8ebd55a0cdecc49cb
 version=0.4
-synced_at=2026-12-31T23:39:43Z
+synced_at=2027-01-01T00:26:52Z
 files=ckb.schema.json semantic.jq derive.jq views.jq resolve.jq cyclonedx.jq migrate-from-0.3.jq lineage.jq

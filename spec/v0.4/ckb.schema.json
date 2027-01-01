@@ -1498,7 +1498,7 @@
       }
     },
     "feature_cost": {
-      "description": "Cost-of-ownership facts at the analysed commit, measured by the producer. Counts are over the entities with a realizes edge to the feature (components also count the interfaces, datastores and dependencies they relate to). churn_90d / authors_90d: commits and distinct author emails touching the realizing components' module paths in the 90 days up to the analysed commit's committer date. last_changed: the latest such commit date. has_tests: a test command verifies, or a test-tier path lies inside, a realizing component.",
+      "description": "Cost-of-ownership facts at the analysed commit, measured by the producer. Counts are over the distinct entities with a realizes edge to the feature; interfaces also include those the realizing components provide, and datastores and dependencies are those the counted components and interfaces relate to. churn_90d / authors_90d: commits and distinct author emails touching the realizing components' module paths in the 90 days up to the analysed commit's committer date. last_changed: the latest such commit date. has_tests: a test command verifies, or a test-tier path lies inside, a realizing component.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1564,7 +1564,7 @@
       "properties": {
         "prior_commit": {
           "type": "string",
-          "pattern": "^[0-9a-f]{7,40}$"
+          "pattern": "^[0-9a-f]{7,64}$"
         },
         "added": {
           "type": "array",
