@@ -101,11 +101,15 @@ jq -r --argjson roots "$roots" '[.. | objects | select(has("path") and has("line
 grep -Fxf "$tmpd/files" "$tmpd/cited" | while IFS= read -r f; do [ -f "$repo/$f" ] && printf '%s\t%s\n' "$f" "$(wc -l < "$repo/$f" | tr -d ' ')"; done \
   | jq -Rn '[inputs | split("\t") | {key: .[0], value: (.[1] | tonumber)}] | from_entries' > "$tmpd/lines.json"
 
-# v0.4: intent (scripts/intent.sh, optional) wins over inferred by key; the prior ckb.json feeds lineage (read before overwrite)
+# v0.4: intent (scripts/intent.sh, optional) wins over inferred by key. Lineage diffs against the per-run snapshot that
+# checkpoint.sh begin took of the KB before this run (ckb.draft.d/.prior.json), never against ckb.json itself: a retried
+# finalize would otherwise diff against its own earlier attempt. No snapshot -> no lineage.
+# prior and lines go in by FILE (--slurpfile): a large artifact as --argjson overflows the argument list (E2BIG).
 intent='{}'; if [ -x "$ROOT/scripts/intent.sh" ]; then intent="$("$ROOT/scripts/intent.sh" "$repo" 2>/dev/null)"; printf '%s' "$intent" | jq -e 'type == "object"' >/dev/null 2>&1 || intent='{}'; fi
-prior='null'; [ -f "$kb/ckb.json" ] && jq -e 'type == "object"' "$kb/ckb.json" >/dev/null 2>&1 && prior="$(jq -c . "$kb/ckb.json")"
-out="$(jq -c --argjson repo "$repo_obj" --argjson generator "$gen_obj" --argjson roots "$roots" --argjson lines "$(cat "$tmpd/lines.json")" \
-        --argjson intent "$intent" --argjson prior "$prior" --arg profile "$profile" \
+priorf=/dev/null; snap="$kb/ckb.draft.d/.prior.json"
+[ -f "$snap" ] && [ ! -L "$snap" ] && [ ! -L "$kb/ckb.draft.d" ] && jq -e 'type == "object"' "$snap" >/dev/null 2>&1 && priorf="$snap"
+out="$(jq -c --argjson repo "$repo_obj" --argjson generator "$gen_obj" --argjson roots "$roots" --slurpfile linesf "$tmpd/lines.json" \
+        --argjson intent "$intent" --slurpfile priorf "$priorf" --arg profile "$profile" \
         -L "$ROOT/spec/v0.4" -f "$ROOT/scripts/normalize.jq" "$draft")" \
   || die 1 "normalize failed on draft (jq error above)"
 [ -n "$extra_warn" ] && out="$(printf '%s' "$out" | jq -c --arg w "$extra_warn" '.warnings += [$w]')"
@@ -150,9 +154,10 @@ if [ "$status" = invalid ]; then mv -f "$kb/ckb.json.candidate" "$kb/ckb.json.re
 art="$kb/ckb.json"; [ "$status" = invalid ] && art="$kb/ckb.json.rejected"
 phase validate
 
-# Docs pipeline (only when an artifact was accepted): front-matter + local->final id rewrite, generated reference, lint + parity
+# Docs pipeline (full only, and only when an artifact was accepted): front-matter + local->final id rewrite, generated reference.
+# lite writes no 00-08 docs and never touches existing ones (a full KB's docs stay byte-identical).
 docs_lint='{}'; docmeta_out=""
-if [ "$status" != invalid ]; then
+if [ "$status" != invalid ] && [ "$profile" = full ]; then
   docmeta_out="$("$ROOT/scripts/docmeta.sh" "$kb" "$kb/ckb.json" --idmap "$tmpd/idmap.json" 2>&1)" || true
   phase docmeta
   rm -f "$kb/90-reference.md" "$kb/09-reference.md"   # legacy names (<= 0.9.4); the generated reference is now 08-reference.md
@@ -160,11 +165,29 @@ if [ "$status" != invalid ]; then
   phase reference
 fi
 
+# both profiles: per-feature git cost facts (cost.sh) and PRODUCT.md (product.sh), run independently (a cost failure never
+# skips PRODUCT.md); before redaction so PRODUCT.md is redacted too. Failures are never hidden: absent, non-executable or
+# failing producers become manifest warnings. A PRODUCT.md that was not rebuilt is removed (it would describe an older
+# ckb.json), so it shows as MISSING -> incomplete; in lite a missing or failed product.sh is incomplete outright.
+prod_warn=()
+if [ "$status" != invalid ]; then
+  if [ ! -x "$ROOT/scripts/cost.sh" ]; then prod_warn+=("cost.sh absent or not executable: feature cost facts not added")
+  elif ! err="$("$ROOT/scripts/cost.sh" "$repo" "$kb" 2>&1 >/dev/null)"; then prod_warn+=("cost.sh failed: $(printf '%s' "$err" | tail -3 | tr '\n' ' ')"); fi
+  prod_ok=0
+  if [ ! -x "$ROOT/scripts/product.sh" ]; then prod_warn+=("product.sh absent or not executable: PRODUCT.md not generated")
+  elif ! err="$("$ROOT/scripts/product.sh" "$kb" 2>&1 >/dev/null)"; then prod_warn+=("product.sh failed: $(printf '%s' "$err" | tail -3 | tr '\n' ' ')")
+  else prod_ok=1; fi
+  if [ "$prod_ok" = 0 ]; then rm -f "$kb/PRODUCT.md"; [ "$profile" = lite ] && status=incomplete; fi
+fi
+phase product
+
 # Secret redaction (the KB is committed): any secret-looking VALUE from repo config found verbatim in the KB -> [REDACTED]
+# lite redacts only what it writes (PRODUCT.md, ckb.json); the full-run 00-07 docs are never touched by a lite run
+redact_files=("$kb"/*.md "$kb/ckb.json"); [ "$profile" = lite ] && redact_files=("$kb/PRODUCT.md" "$kb/ckb.json")
 redact_values | awk 'length($0) >= 12' > "$tmpd/secrets"
 # single pass per file: one grep finds which secret values occur, perl rewrites only those (was: one grep per value per file)
 if [ -s "$tmpd/secrets" ]; then
-  for f in "$kb"/*.md "$kb"/ckb.json; do
+  for f in "${redact_files[@]}"; do
     [ -f "$f" ] || continue
     pass=0   # a value nested inside a longer one is only seen after the longer one is gone: rescan until clean (bounded)
     while [ "$pass" -lt 4 ]; do
@@ -176,14 +199,6 @@ if [ -s "$tmpd/secrets" ]; then
 fi
 phase redact
 
-# both profiles: per-feature git cost facts and PRODUCT.md, when those producers exist
-# failures are never hidden: stderr is kept as a manifest warning; a missing PRODUCT.md makes a lite run incomplete
-prod_warn=()
-if [ "$status" != invalid ] && [ -x "$ROOT/scripts/cost.sh" ] && [ -x "$ROOT/scripts/product.sh" ]; then
-  if ! err="$("$ROOT/scripts/cost.sh" "$repo" "$kb" 2>&1 >/dev/null)"; then prod_warn+=("cost.sh failed: $(printf '%s' "$err" | tail -3 | tr '\n' ' ')"); fi
-  if ! err="$("$ROOT/scripts/product.sh" "$kb" 2>&1 >/dev/null)"; then prod_warn+=("product.sh failed: $(printf '%s' "$err" | tail -3 | tr '\n' ' ')")
-    [ "$profile" = lite ] && status=incomplete; fi
-fi
 docs_lint='{}'
 if [ "$status" != invalid ] && [ "$profile" = full ]; then
   docs_lint="$("$ROOT/scripts/lint-docs.sh" "$kb" --parity "$kb/ckb.json" 2>/dev/null)"; lrc=$?
@@ -191,10 +206,24 @@ if [ "$status" != invalid ] && [ "$profile" = full ]; then
   [ $lrc -ne 0 ] && [ "$status" != invalid ] && status=incomplete
 fi
 [ -n "$cov_uncited_manifests" ] && [ "$status" != invalid ] && status=incomplete   # dependency map must be complete
+# PRODUCT.md lint (both profiles): one page (<= 600 words) and every feature-table row cites its `ckb:feature:` id.
+# Violations are recorded under validation.docs.product and make the run incomplete.
+prod_lint=""
+if [ "$status" != invalid ] && [ -f "$kb/PRODUCT.md" ]; then
+  pw="$(wc -w < "$kb/PRODUCT.md" | tr -d ' ')"
+  [ "$pw" -le 600 ] || prod_lint="PRODUCT.md has $pw words (max 600)"
+  rows="$(awk '/^\| *feature *\|/{t=1; next} t && /^\|[-| :]*$/{next} t && /^\|/{ if ($0 !~ /ckb:feature:/) print NR; next} {t=0}' "$kb/PRODUCT.md" | head -20 | paste -sd, -)"
+  [ -z "$rows" ] || prod_lint="${prod_lint:+$prod_lint
+}PRODUCT.md feature-table row(s) without a ckb:feature: id at line(s) $rows"
+  if [ -n "$prod_lint" ]; then
+    docs_lint="$(printf '%s\n' "$prod_lint" | jq -Rn --argjson d "$docs_lint" '$d + {product: [inputs | select(length > 0)]}')"
+    status=incomplete
+  fi
+fi
 phase lint
 
 want_docs="$DOCS 08-reference.md"; [ "$profile" = lite ] && want_docs=""
-outputs="$(cd "$kb" && for f in $want_docs ckb.json; do
+outputs="$(cd "$kb" && for f in $want_docs PRODUCT.md ckb.json; do
   if [ -f "$f" ]; then printf '%s\t%s\t%s\n' "$f" "$(shasum -a 256 "$f" | cut -d' ' -f1)" "$(wc -c < "$f" | tr -d ' ')"; else printf '%s\tMISSING\t0\n' "$f"; fi; done)"
 missing="$(printf '%s\n' "$outputs" | awk -F'\t' '$2=="MISSING"{print $1}')"
 [ -n "$missing" ] && [ "$status" != invalid ] && status=incomplete
@@ -241,10 +270,15 @@ jq -n --arg id "$job_id" --arg mode "$mode" --arg started "${started:-$now}" --a
 # Committed-KB hygiene: collapse generated files in PR diffs; deterministic human index (no timestamps).
 printf '* linguist-generated=true\n' > "$kb/.gitattributes"
 printf '# transient producer files and OS junk; never commit\nckb.draft.json\nckb.draft.d/\nckb.json.candidate\nckb.json.rejected\nmanifest.json.tmp\n08-reference.md.tmp\nagent-context.proposed.md\nintent.proposed.md\n.DS_Store\nThumbs.db\ndesktop.ini\n' > "$kb/.gitignore"
-jq -r --arg status "$status" '
+jq -r --arg status "$status" --arg profile "$profile" '
   "# Codebase knowledge base\n",
   "Generated by \(.generator.product_name // .generator.name) \(.generator.version) · CKB \(.ckb_version) · source commit `\(.repo.commit_sha[0:12])` (\(.repo.branch)) · status **\($status)**\n",
   "| Document | Audience | Contents |", "|---|---|---|",
+  (if $profile == "lite" then
+  "| [PRODUCT.md](PRODUCT.md) | product, everyone | One-page product view: capabilities, features, rules, gaps |",
+  "| [ckb.json](ckb.json) | tools | Machine-readable CKB artifact (lite profile) |",
+  "| [manifest.json](manifest.json) | tools | Run record: status, validation, outputs and checksums |\n"
+  else
   "| [00-overview.md](00-overview.md) | everyone | Summary, glossary, ownership, macro context |",
   "| [01-technical-architecture.md](01-technical-architecture.md) | engineers, architects | C4 containers and components, data model, interfaces, dependencies, configuration |",
   "| [02-functional-workflows.md](02-functional-workflows.md) | product, engineers | Capabilities and end-to-end workflows |",
@@ -254,7 +288,9 @@ jq -r --arg status "$status" '
   "| [06-security-and-data.md](06-security-and-data.md) | security | Trust boundaries, auth, data classification, secrets by name |",
   "| [07-decisions.md](07-decisions.md) | architects | Decision log (ADR-lite, evidence-based) |",
   "| [08-reference.md](08-reference.md) | everyone, tools | Generated tables from ckb.json |",
-  "| [ckb.json](ckb.json) | tools | Machine-readable CKB artifact |\n",
+  "| [PRODUCT.md](PRODUCT.md) | product, everyone | One-page product view: capabilities, features, rules, gaps |",
+  "| [ckb.json](ckb.json) | tools | Machine-readable CKB artifact |",
+  "| [manifest.json](manifest.json) | tools | Run record: status, validation, outputs and checksums |\n" end),
   "Claims: \(.confidence_summary.confirmed) confirmed · \(.confidence_summary.inferred) inferred · \(.confidence_summary.unknown) unknown.",
   (if .coverage then "Coverage: " + ([.coverage.buckets | to_entries[] | select(.value.found > 0) | "\(.key) \(.value.cited)/\(.value.found)"] | join(" · ")) + ".\n" else "" end),
   "**Freshness:** this KB is current while nothing outside `.ckb/` has changed since the source commit (`git diff --quiet \(.repo.commit_sha[0:12]) HEAD -- . \u0027:(exclude).ckb\u0027 \u0027:(exclude)CLAUDE.md\u0027 \u0027:(exclude)AGENTS.md\u0027`). Regenerate with `/kb`."
